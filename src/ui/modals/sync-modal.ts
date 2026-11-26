@@ -1,6 +1,13 @@
 import type { RemoteProgress } from '../../sync/bookorbit-client.js';
 import { formatDeviceLabel } from '../../sync/sync-engine.js';
-import { ANSI, drawBoxOverlay, formatPercent, formatTimestamp, padRightWidth } from '../ansi.js';
+import {
+  ANSI,
+  drawBoxOverlay,
+  formatPercent,
+  formatTimestamp,
+  padRightWidth,
+  visibleWidth,
+} from '../ansi.js';
 import { ICONS } from '../icons.js';
 import type { KeyEvent } from '../terminal.js';
 
@@ -16,6 +23,7 @@ export type SyncModalPhase =
       remoteIsAhead: boolean;
       remoteIsNewer: boolean;
       selectedOption: 0 | 1; // 0 = jump remote, 1 = push local
+      annotationDetail?: string;
     }
   | { kind: 'result'; ok: boolean; title: string; detail: string };
 
@@ -78,7 +86,7 @@ export function renderSyncModal(state: SyncModalState, rows: number, cols: numbe
       boxW,
       7,
       `${ICONS.sync} BookOrbit 手动同步`,
-      ['', `  ${ICONS.sync} 正在从 BookOrbit 拉取远端阅读进度…`, ''],
+      ['', `  ${ICONS.sync} 正在与 BookOrbit 同步阅读进度与划线批注…`, ''],
       '请稍候',
     );
   }
@@ -116,7 +124,15 @@ export function renderSyncModal(state: SyncModalState, rows: number, cols: numbe
   }
 
   // Conflict view
-  const { bookTitle, localPercentage, localUpdatedAt, remote, remoteIsAhead, selectedOption } = state.phase;
+  const {
+    bookTitle,
+    localPercentage,
+    localUpdatedAt,
+    remote,
+    remoteIsAhead,
+    selectedOption,
+    annotationDetail,
+  } = state.phase;
   const deviceLabel = formatDeviceLabel(remote);
   const hint = remoteIsAhead
     ? `${ANSI.fgBrightYellow}${ICONS.warning} 远端进度领先本地${ANSI.reset}`
@@ -132,6 +148,9 @@ export function renderSyncModal(state: SyncModalState, rows: number, cols: numbe
     '',
     `  ${ANSI.bold}${padRightWidth(bookTitle, innerW - 4)}${ANSI.reset}`,
     `  ${hint}`,
+    ...(annotationDetail
+      ? [`  ${ANSI.fgGreen}${ICONS.check} ${padRightWidth(annotationDetail, innerW - 6)}${ANSI.reset}`]
+      : []),
     '',
     `  ${ANSI.fgCyan}本地进度:${ANSI.reset} ${ANSI.bold}${formatPercent(localPercentage)}${ANSI.reset}  ${ANSI.dim}(${formatTimestamp(localUpdatedAt)})${ANSI.reset}`,
     `  ${ANSI.fgGreen}远端进度:${ANSI.reset} ${ANSI.bold}${formatPercent(remote.percentage)}${ANSI.reset}  ${ANSI.dim}(来自 ${deviceLabel}, ${formatTimestamp(remote.timestamp)})${ANSI.reset}`,
@@ -153,16 +172,23 @@ export function renderSyncModal(state: SyncModalState, rows: number, cols: numbe
 }
 
 function wrapSimple(text: string, maxLen: number): string[] {
+  const safeMax = Math.max(12, maxLen);
   const out: string[] = [];
-  let cur = '';
-  for (const ch of text) {
-    if (cur.length >= Math.max(10, Math.floor(maxLen / 2)) && (ch === ' ' || cur.length >= maxLen - 2)) {
-      out.push(cur);
-      cur = ch === ' ' ? '' : ch;
-    } else {
-      cur += ch;
+  for (const rawLine of text.split('\n')) {
+    let cur = '';
+    let curW = 0;
+    for (const ch of rawLine) {
+      const w = Math.max(1, visibleWidth(ch));
+      if (curW + w > safeMax && cur.length > 0) {
+        out.push(cur);
+        cur = ch === ' ' ? '' : ch;
+        curW = ch === ' ' ? 0 : w;
+      } else {
+        cur += ch;
+        curW += w;
+      }
     }
+    if (cur || rawLine === '') out.push(cur);
   }
-  if (cur) out.push(cur);
   return out.length > 0 ? out : [''];
 }

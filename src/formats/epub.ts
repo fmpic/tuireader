@@ -288,6 +288,7 @@ export async function parseEpub(filePath: string, partialMd5: string): Promise<P
       blocks,
       charCount,
       charOffsetStart: cumulativeChars,
+      rawHtml: html,
     });
     cumulativeChars += charCount;
   }

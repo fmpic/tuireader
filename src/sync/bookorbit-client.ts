@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { formatDeviceDatetime } from '../storage/state-store.js';
 import { httpRequest, normalizeProxyUrl } from './http-transport.js';
 import { computePartialMd5 } from './partial-md5.js';
 
@@ -100,6 +101,144 @@ export interface DownloadResult {
   serverHash?: string;
 }
 
+export interface KoreaderWireAnnotation {
+  datetime: string;
+  datetimeUpdated?: string;
+  drawer: 'lighten' | 'underscore' | 'strikeout' | 'invert';
+  color?: string;
+  text?: string;
+  note?: string;
+  chapter?: string;
+  pageno?: number;
+  posFormat: 'xpointer' | 'pdf';
+  pos0: string;
+  pos1?: string;
+}
+
+export interface ExchangeKeyItem {
+  k: string;
+  dt: string;
+}
+
+export interface ExchangeBookRequest {
+  hash: string;
+  keys: ExchangeKeyItem[];
+  keysComplete: boolean;
+  sidecarState?: 'known' | 'new';
+  changes: KoreaderWireAnnotation[];
+}
+
+export interface ExchangeAddEntry {
+  serverId: number;
+  version: number;
+  datetime: string;
+  datetimeUpdated: string | null;
+  drawer: string;
+  color: string;
+  text: string;
+  note: string | null;
+  chapter: string | null;
+  posFormat: 'xpointer' | 'pdf';
+  pos0: string;
+  pos1: string | null;
+  pageno: number | null;
+}
+
+export interface ExchangeEditEntry {
+  serverId: number;
+  version: number;
+  key: string;
+  datetime: string | null;
+  datetimeUpdated: string;
+  drawer: string;
+  color: string;
+  text: string;
+  note: string | null;
+  chapter: string | null;
+  pos0?: string;
+  pos1?: string | null;
+}
+
+export interface ExchangeDeleteEntry {
+  serverId: number;
+  key: string;
+  datetime: string | null;
+}
+
+export interface ExchangeBookResponseItem {
+  hash: string;
+  bookId: number;
+  applied: {
+    created: number;
+    updated: number;
+    moved: number;
+    unchanged: number;
+    skippedDeleted: number;
+    deviceDeleted: number;
+  };
+  toApply: {
+    add: ExchangeAddEntry[];
+    edit: ExchangeEditEntry[];
+    delete: ExchangeDeleteEntry[];
+  };
+  more: boolean;
+  skippedNoPosition: number;
+}
+
+export interface AnnotationExchangeResponse {
+  results: ExchangeBookResponseItem[];
+  unmatched: string[];
+  positionIncompatible?: string[];
+}
+
+export interface ExchangeAckAppliedItem {
+  serverId: number;
+  version: number;
+  status: 'applied' | 'failed';
+  verified?: boolean;
+  corrected?: boolean;
+  pos0?: string;
+  pos1?: string;
+  pageno?: number;
+  datetimeUpdated?: string;
+}
+
+export interface ExchangeAckDeletedItem {
+  serverId: number;
+  status: 'applied' | 'failed';
+}
+
+export interface ExchangeAckBookRequest {
+  hash: string;
+  applied: ExchangeAckAppliedItem[];
+  deleted: ExchangeAckDeletedItem[];
+}
+
+export interface MatchCheckCandidate {
+  hash: string;
+  title?: string;
+  authors?: string;
+  lastOpen?: number;
+  source?: 'current_file' | 'file' | 'statistics';
+  bookFileId?: number;
+}
+
+export interface MatchCheckResponse {
+  libraryVersion?: string;
+  matches: {
+    hash: string;
+    bookId: number;
+    bookFileId: number;
+    positionCompatible?: boolean;
+  }[];
+}
+
+export interface PluginVersionResponse {
+  pluginVersion?: string;
+  serverVersion?: string;
+  capabilities?: string[];
+}
+
 export class BookOrbitError extends Error {
   readonly statusCode?: number;
   readonly code: string;
@@ -142,9 +281,12 @@ export interface BookOrbitClientOptions {
   passwordMd5: string;
   deviceId: string;
   deviceName?: string;
+  pluginVersion?: string;
   proxyUrl?: string;
   timeoutMs?: number;
 }
+
+const capabilityCache = new Map<string, Set<string>>();
 
 function getHeaderString(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0];
@@ -157,6 +299,7 @@ export class BookOrbitClient {
   private readonly passwordMd5: string;
   readonly deviceId: string;
   readonly deviceName: string;
+  readonly pluginVersion: string;
   readonly proxyUrl?: string;
   private readonly timeoutMs: number;
 
@@ -177,6 +320,7 @@ export class BookOrbitClient {
     this.passwordMd5 = opts.passwordMd5.trim().toLowerCase();
     this.deviceId = opts.deviceId;
     this.deviceName = opts.deviceName || 'TUIReader';
+    this.pluginVersion = opts.pluginVersion || '1.7.0';
     this.timeoutMs = opts.timeoutMs ?? 20_000;
   }
 
@@ -429,6 +573,126 @@ export class BookOrbitClient {
       device_id: payload.device_id || this.deviceId,
       timestamp: payload.timestamp ?? Math.floor(Date.now() / 1000),
     });
+  }
+
+  private withDevice<T extends Record<string, unknown>>(body: T): T & {
+    deviceId: string;
+    deviceModel: string;
+    pluginVersion: string;
+    deviceTime: string;
+  } {
+    return {
+      ...body,
+      deviceId: this.deviceId,
+      deviceModel: this.deviceName.slice(0, 100),
+      pluginVersion: this.pluginVersion.slice(0, 20),
+      deviceTime: formatDeviceDatetime(new Date()),
+    };
+  }
+
+  async getPluginVersion(): Promise<PluginVersionResponse> {
+    const extra: Record<string, string> = {};
+    if (/^[A-Za-z0-9_-]{1,100}$/.test(this.deviceId)) {
+      extra['x-bookorbit-device-id'] = this.deviceId;
+      extra['x-bookorbit-plugin-version'] = this.pluginVersion;
+    }
+    const url = `${this.apiBase}/koreader/plugin/version`;
+    const res = await httpRequest({
+      url,
+      method: 'GET',
+      headers: this.authHeaders(extra),
+      proxyUrl: this.proxyUrl,
+      timeoutMs: this.timeoutMs,
+    });
+    const text = await res.readText();
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw new BookOrbitError(`HTTP ${res.statusCode}`, 'http_error', res.statusCode);
+    }
+    return (text.trim() ? JSON.parse(text) : {}) as PluginVersionResponse;
+  }
+
+  async supportsCapability(feature: string): Promise<boolean | null> {
+    const cacheKey = `${this.apiBase}|${this.username}`;
+    const cached = capabilityCache.get(cacheKey);
+    if (cached) return cached.has(feature);
+
+    try {
+      const info = await this.getPluginVersion();
+      const set = new Set<string>(
+        Array.isArray(info.capabilities)
+          ? info.capabilities.filter((c): c is string => typeof c === 'string')
+          : [],
+      );
+      capabilityCache.set(cacheKey, set);
+      return set.has(feature);
+    } catch (err) {
+      if (err instanceof BookOrbitError && err.statusCode && err.statusCode >= 400 && err.statusCode < 500 && err.statusCode !== 401 && err.statusCode !== 403) {
+        capabilityCache.set(cacheKey, new Set());
+        return false;
+      }
+      return null;
+    }
+  }
+
+  async matchCheck(
+    hashes: string[],
+    books?: MatchCheckCandidate[],
+  ): Promise<MatchCheckResponse> {
+    const cleanHashes = hashes.filter((h) => /^[0-9a-f]{32}$/i.test(h)).map((h) => h.toLowerCase());
+    if (cleanHashes.length === 0) return { matches: [] };
+    return this.requestJson(
+      'POST',
+      '/koreader/plugin/match-check',
+      this.withDevice({
+        hashes: cleanHashes,
+        ...(books && books.length > 0
+          ? {
+              books: books.map((b) => ({
+                hash: b.hash.toLowerCase(),
+                ...(b.title ? { title: b.title.slice(0, 450) } : {}),
+                ...(b.authors ? { authors: b.authors.slice(0, 900) } : {}),
+                ...(typeof b.lastOpen === 'number' && b.lastOpen >= 0
+                  ? { lastOpen: Math.floor(b.lastOpen) }
+                  : {}),
+                ...(b.source ? { source: b.source } : {}),
+                ...(typeof b.bookFileId === 'number' && b.bookFileId >= 1
+                  ? { bookFileId: Math.floor(b.bookFileId) }
+                  : {}),
+              })),
+            }
+          : {}),
+      }),
+    );
+  }
+
+  async exchangeAnnotations(
+    books: ExchangeBookRequest[],
+  ): Promise<AnnotationExchangeResponse> {
+    return this.requestJson(
+      'POST',
+      '/koreader/plugin/annotations/exchange',
+      this.withDevice({ books }),
+    );
+  }
+
+  async exchangeAnnotationsAck(
+    books: ExchangeAckBookRequest[],
+  ): Promise<{ results: { hash: string; acked: number }[]; unmatched: string[] }> {
+    return this.requestJson(
+      'POST',
+      '/koreader/plugin/annotations/exchange-ack',
+      this.withDevice({ books }),
+    );
+  }
+
+  async uploadAnnotationsLegacy(
+    books: { hash: string; annotations: KoreaderWireAnnotation[] }[],
+  ): Promise<{ results: { hash: string; upserted: number }[]; unmatched: string[] }> {
+    return this.requestJson(
+      'POST',
+      '/koreader/plugin/annotations',
+      this.withDevice({ books }),
+    );
   }
 }
 

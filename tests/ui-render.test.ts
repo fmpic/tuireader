@@ -17,6 +17,11 @@ import {
   renderHighlightsModal,
 } from '../src/ui/modals/highlights-modal.js';
 import { renderImageModal } from '../src/ui/modals/image-modal.js';
+import {
+  createNoteModal,
+  handleNoteModalKey,
+  renderNoteModal,
+} from '../src/ui/modals/note-modal.js';
 import { createSettingsModal, handleSettingsModalKey, renderSettingsModal } from '../src/ui/modals/settings-modal.js';
 import { handleSyncModalKey, renderSyncModal, type SyncModalState } from '../src/ui/modals/sync-modal.js';
 import { createTocModal, handleTocModalKey, renderTocModal } from '../src/ui/modals/toc-modal.js';
@@ -496,9 +501,40 @@ describe('TUI views, modals, key parser, and Kitty inline scrolling crop', () =>
       item: { chapterIndex: 1, text: '一蓑烟雨任平生' },
     });
 
-    // 5. Deleting highlight at cursor via `v` -> `j` -> `d`
+    // 5. Shift+K (`K`) on highlight in cursor mode opens Note Modal to add/edit note
     await enterReaderVisualMode(reader, rows, cols, cache, MOCK_KITTY);
     await handleReaderVisualKey(reader, keyOf('j'), rows, cols, cache, MOCK_KITTY);
+    const openNoteRes = await handleReaderVisualKey(reader, keyOf('K'), rows, cols, cache, MOCK_KITTY);
+    expect(openNoteRes.kind).toBe('open_note');
+
+    const firstHl = store.listHighlights(bookHash)[0]!;
+    const originalDatetime = firstHl.datetime;
+    const noteModal = createNoteModal(firstHl, book.chapters[0]!.title);
+    for (const ev of parseKeySequence('苏轼夜归抒怀')) {
+      handleNoteModalKey(noteModal, ev);
+    }
+    expect(renderNoteModal(noteModal, rows, cols)).toContain('苏轼夜归抒怀');
+    const saveNoteRes = handleNoteModalKey(noteModal, keyOf('\r'));
+    expect(saveNoteRes).toEqual({
+      action: 'save',
+      highlightId: firstHl.id,
+      note: '苏轼夜归抒怀',
+    });
+
+    if (saveNoteRes.action === 'save') {
+      store.updateHighlightNote(bookHash, saveNoteRes.highlightId, saveNoteRes.note);
+    }
+    reader.highlights = store.listHighlights(bookHash);
+    expect(reader.highlights[0]!.note).toBe('苏轼夜归抒怀');
+    expect(reader.highlights[0]!.datetime).toBe(originalDatetime);
+    expect(reader.highlights[0]!.datetimeUpdated).toBeTruthy();
+
+    // Noted highlight renders with `bgNoteWithComment` and previews note in cursor mode status bar
+    const notedFrame = await renderReaderView(reader, rows, cols, '', cache, MOCK_KITTY, false);
+    expect(notedFrame.textFrame).toContain(ANSI.bgNoteWithComment);
+    expect(notedFrame.textFrame).toContain('苏轼夜归抒怀');
+
+    // 6. Deleting highlight at cursor via `d`
     const delAtCursor = await handleReaderVisualKey(reader, keyOf('d'), rows, cols, cache, MOCK_KITTY);
     expect(delAtCursor.kind).toBe('delete_at_cursor');
     if (delAtCursor.kind === 'delete_at_cursor') {

@@ -41,6 +41,7 @@ export interface BookChapter {
   blocks: BlockNode[];
   charCount: number;
   charOffsetStart: number;
+  rawHtml?: string;
 }
 
 export interface ImageResource {

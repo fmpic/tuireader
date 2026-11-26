@@ -73,7 +73,8 @@ export function handleHighlightsModalKey(
   | { action: 'none' }
   | { action: 'close' }
   | { action: 'jump'; item: BookHighlight }
-  | { action: 'delete'; item: BookHighlight } {
+  | { action: 'delete'; item: BookHighlight }
+  | { action: 'edit_note'; item: BookHighlight } {
   if (
     key.name === 'escape' ||
     key.name === 'q' ||
@@ -120,6 +121,9 @@ export function handleHighlightsModalKey(
     } else if (key.name === 'enter' || key.name === 'l' || key.name === 'right') {
       const selected = state.items[state.selectedIndex];
       if (selected) return { action: 'jump', item: selected.highlight };
+    } else if (key.name === 'K' && !key.ctrl && !key.meta) {
+      const selected = state.items[state.selectedIndex];
+      if (selected) return { action: 'edit_note', item: selected.highlight };
     } else if ((key.name === 'd' || key.name === 'x' || key.name === 'delete') && !key.ctrl && !key.meta) {
       const selected = state.items[state.selectedIndex];
       if (selected) return { action: 'delete', item: selected.highlight };
@@ -192,9 +196,10 @@ export function renderHighlightsModal(
     const { highlight, chapterLabel } = entry;
     const isCurrentChapter = highlight.chapterIndex === currentChapterIndex;
     const mark = isCurrentChapter ? `${ICONS.dot} ` : '  ';
+    const noteBadge = highlight.note ? `${ICONS.comment} ` : '';
     const chTag = `[${truncateWidth(chapterLabel, 14)}] `;
     const oneLineText = highlight.text.replace(/\s+/g, ' ').trim();
-    const raw = ` ${mark}${chTag}${oneLineText}`;
+    const raw = ` ${mark}${noteBadge}${chTag}${oneLineText}`;
     const padded = padRightWidth(raw, innerW);
 
     if (idx === state.selectedIndex) {
@@ -210,10 +215,15 @@ export function renderHighlightsModal(
   const selected = state.items[state.selectedIndex];
   lines.push(ANSI.fgGray + '─'.repeat(innerW) + ANSI.reset);
   if (selected) {
-    const meta = ` ${ICONS.bookmark} ${selected.chapterLabel} · ${formatTimestamp(selected.highlight.createdAt)}`;
-    lines.push(ANSI.dim + padRightWidth(meta, innerW) + ANSI.reset);
     const preview = ` “${selected.highlight.text.replace(/\s+/g, ' ').trim()}”`;
     lines.push(ANSI.fgBrightYellow + padRightWidth(preview, innerW) + ANSI.reset);
+    if (selected.highlight.note) {
+      const noteLine = ` ${ICONS.comment} 批注: ${selected.highlight.note.replace(/\s+/g, ' ').trim()}`;
+      lines.push(ANSI.fgBrightCyan + padRightWidth(noteLine, innerW) + ANSI.reset);
+    } else {
+      const meta = ` ${ICONS.bookmark} ${selected.chapterLabel} · ${formatTimestamp(selected.highlight.createdAt)} · 按 K 添加批注`;
+      lines.push(ANSI.dim + padRightWidth(meta, innerW) + ANSI.reset);
+    }
   } else {
     lines.push('');
     lines.push('');
@@ -226,6 +236,6 @@ export function renderHighlightsModal(
     boxH,
     `${ICONS.highlight} 划线列表 (${state.selectedIndex + 1}/${state.items.length})`,
     lines,
-    'j/k 移动 · C-d/C-u 半页 · gg/G 首尾 · l/Enter 跳转 · d 删除 · q/Esc 关闭',
+    'j/k 移动 · l/Enter 跳转 · K 添加/编辑批注 · d 删除 · q/Esc 关闭',
   );
 }

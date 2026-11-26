@@ -12,6 +12,7 @@ export interface StyledSegment {
   dim?: boolean;
   headingLevel?: number;
   highlight?: boolean;
+  hasNote?: boolean;
   visualSelect?: boolean;
   cursor?: boolean;
 }
@@ -109,6 +110,7 @@ function sameStyle(a: Omit<StyledSegment, 'text'>, b: Omit<StyledSegment, 'text'
     Boolean(a.underline) === Boolean(b.underline) &&
     Boolean(a.dim) === Boolean(b.dim) &&
     Boolean(a.highlight) === Boolean(b.highlight) &&
+    Boolean(a.hasNote) === Boolean(b.hasNote) &&
     Boolean(a.visualSelect) === Boolean(b.visualSelect) &&
     Boolean(a.cursor) === Boolean(b.cursor) &&
     a.headingLevel === b.headingLevel

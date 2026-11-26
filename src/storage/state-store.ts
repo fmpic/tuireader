@@ -10,6 +10,25 @@ export interface ReadingProgressState {
   updatedAt: number; // unix seconds
 }
 
+export type HighlightDrawer = 'lighten' | 'underscore' | 'strikeout' | 'invert';
+
+export function formatDeviceDatetime(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  );
+}
+
+export function buildAnnotationKey(datetime: string, pos0: string): string {
+  return crypto.createHash('md5').update(`${datetime}|${pos0}`, 'utf8').digest('hex');
+}
+
+export function normalizeHighlightNote(note: string | null | undefined): string | undefined {
+  if (note === null || note === undefined) return undefined;
+  return note.trim() !== '' ? note.slice(0, 5000) : undefined;
+}
+
 export interface BookHighlight {
   id: string;
   chapterIndex: number;
@@ -17,7 +36,26 @@ export interface BookHighlight {
   startOffset: number;
   endOffset: number;
   text: string;
+  note?: string;
+  color?: string;
+  drawer?: HighlightDrawer;
+  datetime: string; // 'YYYY-MM-DD HH:mm:ss' (KOReader/BookOrbit identity)
+  datetimeUpdated?: string; // 'YYYY-MM-DD HH:mm:ss'
+  pos0?: string; // CREngine XPointer start
+  pos1?: string; // CREngine XPointer end
+  pageno?: number;
   createdAt: number; // unix seconds
+}
+
+export interface BookAnnotationSyncState {
+  exchangedAt?: number; // unix seconds; marks sidecarState = 'known'
+  watermark?: string; // 'YYYY-MM-DD HH:mm:ss'
+  signature?: string;
+  applied?: Record<string, string>; // md5(datetime|pos0) -> effective stamp
+  noteHashes?: Record<string, number>; // md5(datetime|pos0) -> djb2(note)
+  notesAt?: string; // 'YYYY-MM-DD HH:mm:ss'
+  positionIncompatible?: boolean;
+  matchVerifiedAt?: number;
 }
 
 export interface LocalBookRecord {
@@ -31,6 +69,7 @@ export interface LocalBookRecord {
   readStatus?: string | null;
   progress: ReadingProgressState;
   highlights?: BookHighlight[];
+  annotationSync?: BookAnnotationSyncState;
   lastSyncedAt?: number;
   lastSyncedPercentage?: number;
   addedAt: number;
@@ -109,6 +148,7 @@ export class StateStore {
         updatedAt: Math.floor(Date.now() / 1000),
       },
       highlights: record.highlights ?? existing?.highlights ?? [],
+      annotationSync: record.annotationSync ?? existing?.annotationSync,
     };
     this.state.books[record.partialMd5] = merged;
     this.save();
@@ -118,12 +158,20 @@ export class StateStore {
   listHighlights(partialMd5: string): BookHighlight[] {
     const existing = this.state.books[partialMd5];
     if (!existing?.highlights) return [];
-    return [...existing.highlights].sort(
-      (a, b) =>
-        a.chapterIndex - b.chapterIndex ||
-        a.startOffset - b.startOffset ||
-        a.createdAt - b.createdAt,
-    );
+    return existing.highlights
+      .map((h) => ({
+        ...h,
+        datetime:
+          h.datetime && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(h.datetime)
+            ? h.datetime
+            : formatDeviceDatetime(new Date((h.createdAt || Math.floor(Date.now() / 1000)) * 1000)),
+      }))
+      .sort(
+        (a, b) =>
+          a.chapterIndex - b.chapterIndex ||
+          a.startOffset - b.startOffset ||
+          a.createdAt - b.createdAt,
+      );
   }
 
   saveHighlight(
@@ -134,16 +182,35 @@ export class StateStore {
       startOffset: number;
       endOffset: number;
       text: string;
+      note?: string;
+      color?: string;
+      drawer?: HighlightDrawer;
+      pos0?: string;
+      pos1?: string;
     },
     resolveMergedText?: (startOffset: number, endOffset: number) => string,
+    resolveMergedXPointer?: (
+      startOffset: number,
+      endOffset: number,
+      text: string,
+    ) => { pos0: string; pos1: string },
   ): BookHighlight | undefined {
     const existing = this.state.books[partialMd5];
     if (!existing || input.endOffset <= input.startOffset) return undefined;
 
-    const current = existing.highlights ?? [];
+    const nowDate = new Date();
+    const nowStr = formatDeviceDatetime(nowDate);
+    const nowSec = Math.floor(nowDate.getTime() / 1000);
+
+    const current = this.listHighlights(partialMd5);
     let mergedStart = input.startOffset;
     let mergedEnd = input.endOffset;
     let reusedId: string | undefined;
+    let reusedDatetime: string | undefined;
+    let preservedNote = normalizeHighlightNote(input.note);
+    let preservedColor = input.color;
+    let preservedDrawer = input.drawer;
+    let wasMerged = false;
 
     const remaining: BookHighlight[] = [];
     for (const h of current) {
@@ -152,9 +219,16 @@ export class StateStore {
         h.startOffset <= mergedEnd &&
         h.endOffset >= mergedStart
       ) {
+        wasMerged = true;
         mergedStart = Math.min(mergedStart, h.startOffset);
         mergedEnd = Math.max(mergedEnd, h.endOffset);
         if (!reusedId) reusedId = h.id;
+        if (!reusedDatetime || h.datetime < reusedDatetime) {
+          reusedDatetime = h.datetime;
+        }
+        if (!preservedNote && h.note) preservedNote = normalizeHighlightNote(h.note);
+        if (!preservedColor && h.color) preservedColor = h.color;
+        if (!preservedDrawer && h.drawer) preservedDrawer = h.drawer;
       } else {
         remaining.push(h);
       }
@@ -165,6 +239,14 @@ export class StateStore {
         ? resolveMergedText(mergedStart, mergedEnd) || input.text
         : input.text;
 
+    let pos0 = input.pos0;
+    let pos1 = input.pos1;
+    if (resolveMergedXPointer && (!pos0 || !pos1 || mergedStart !== input.startOffset || mergedEnd !== input.endOffset)) {
+      const xp = resolveMergedXPointer(mergedStart, mergedEnd, finalText);
+      pos0 = xp.pos0;
+      pos1 = xp.pos1;
+    }
+
     const created: BookHighlight = {
       id: reusedId ?? crypto.randomUUID(),
       chapterIndex: input.chapterIndex,
@@ -172,7 +254,14 @@ export class StateStore {
       startOffset: mergedStart,
       endOffset: mergedEnd,
       text: finalText,
-      createdAt: Math.floor(Date.now() / 1000),
+      ...(preservedNote ? { note: preservedNote } : {}),
+      color: preservedColor || 'yellow',
+      drawer: preservedDrawer || 'lighten',
+      datetime: reusedDatetime ?? nowStr,
+      ...(wasMerged ? { datetimeUpdated: nowStr } : {}),
+      ...(pos0 ? { pos0 } : {}),
+      ...(pos1 ? { pos1 } : {}),
+      createdAt: nowSec,
     };
 
     remaining.push(created);
@@ -185,6 +274,50 @@ export class StateStore {
     existing.highlights = remaining;
     this.save();
     return created;
+  }
+
+  updateHighlightNote(
+    partialMd5: string,
+    highlightId: string,
+    note: string | null | undefined,
+  ): BookHighlight | undefined {
+    const existing = this.state.books[partialMd5];
+    if (!existing?.highlights) return undefined;
+    const list = this.listHighlights(partialMd5);
+    const target = list.find((h) => h.id === highlightId);
+    if (!target) return undefined;
+
+    const normalized = normalizeHighlightNote(note);
+    if (target.note === normalized) {
+      return target;
+    }
+
+    if (normalized) {
+      target.note = normalized;
+    } else {
+      delete target.note;
+    }
+    target.datetimeUpdated = formatDeviceDatetime(new Date());
+    existing.highlights = list;
+    this.save();
+    return target;
+  }
+
+  setBookHighlightsAndSyncState(
+    partialMd5: string,
+    highlights: BookHighlight[],
+    annotationSync: BookAnnotationSyncState,
+  ): void {
+    const existing = this.state.books[partialMd5];
+    if (!existing) return;
+    existing.highlights = [...highlights].sort(
+      (a, b) =>
+        a.chapterIndex - b.chapterIndex ||
+        a.startOffset - b.startOffset ||
+        a.createdAt - b.createdAt,
+    );
+    existing.annotationSync = annotationSync;
+    this.save();
   }
 
   removeHighlight(partialMd5: string, highlightId: string): boolean {

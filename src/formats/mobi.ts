@@ -459,6 +459,7 @@ export async function parseMobi(filePath: string, partialMd5: string): Promise<P
       blocks,
       charCount,
       charOffsetStart: cumulativeChars,
+      rawHtml: seg.html,
     });
     cumulativeChars += charCount;
   }

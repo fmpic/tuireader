@@ -350,7 +350,8 @@ export type ReaderVisualKeyResult =
   | { kind: 'toast'; message: string }
   | { kind: 'create_highlight'; startOffset: number; endOffset: number; text: string }
   | { kind: 'delete_range'; startOffset: number; endOffset: number }
-  | { kind: 'delete_at_cursor'; charOffset: number };
+  | { kind: 'delete_at_cursor'; charOffset: number }
+  | { kind: 'open_note'; charOffset: number };
 
 export async function handleReaderVisualKey(
   state: ReaderViewState,
@@ -418,6 +419,13 @@ export async function handleReaderVisualKey(
     }
     const charOffset = getPositionStartOffset(layout, vis.lineIndex, vis.charIndex);
     return { kind: 'delete_at_cursor', charOffset };
+  }
+
+  if (key.name === 'K' && !key.ctrl && !key.meta) {
+    vis.pendingG = false;
+    vis.anchor = null;
+    const charOffset = getPositionStartOffset(layout, vis.lineIndex, vis.charIndex);
+    return { kind: 'open_note', charOffset };
   }
 
   let selPos = selectable.indexOf(vis.lineIndex);
@@ -727,7 +735,10 @@ function renderStyledSegment(seg: StyledSegment): string {
   } else if (seg.visualSelect) {
     prefix += ANSI.bgVisualSelect + ANSI.fgBrightWhite;
   } else if (seg.highlight) {
-    prefix += ANSI.bgNoteHighlight + ANSI.fgBrightWhite + ANSI.underline;
+    prefix +=
+      (seg.hasNote ? ANSI.bgNoteWithComment : ANSI.bgNoteHighlight) +
+      ANSI.fgBrightWhite +
+      ANSI.underline;
   } else {
     if (seg.headingLevel === 1) prefix += ANSI.bold + ANSI.fgBrightCyan;
     else if (seg.headingLevel === 2) prefix += ANSI.bold + ANSI.fgBrightYellow;
@@ -781,14 +792,17 @@ function renderTextLineWithOverlays(
         selectionRange !== null &&
         off >= selectionRange.startOffset &&
         off < selectionRange.endOffset;
-      const isHighlighted = overlappingHighlights.some(
+      const matchingHighlights = overlappingHighlights.filter(
         (h) => off >= h.startOffset && off < h.endOffset,
       );
+      const isHighlighted = matchingHighlights.length > 0;
+      const hasNote = matchingHighlights.some((h) => Boolean(h.note?.trim()));
 
       const styled: StyledSegment = {
         ...seg,
         text: ch,
         ...(isHighlighted ? { highlight: true } : {}),
+        ...(hasNote ? { hasNote: true } : {}),
         ...(isSelected ? { visualSelect: true } : {}),
         ...(isCursor ? { cursor: true } : {}),
       };
@@ -802,6 +816,7 @@ function renderTextLineWithOverlays(
         Boolean(prev.underline) === Boolean(styled.underline) &&
         Boolean(prev.dim) === Boolean(styled.dim) &&
         Boolean(prev.highlight) === Boolean(styled.highlight) &&
+        Boolean(prev.hasNote) === Boolean(styled.hasNote) &&
         Boolean(prev.visualSelect) === Boolean(styled.visualSelect) &&
         Boolean(prev.cursor) === Boolean(styled.cursor) &&
         prev.headingLevel === styled.headingLevel
@@ -977,9 +992,21 @@ export async function renderReaderView(
   } else if (toast) {
     statusBar = ` ${toast}`;
   } else if (state.visual) {
-    statusBar = state.visual.anchor
-      ? ` ${ICONS.highlight} -- 选区划线 --  [h/j/k/l·w/b·0/$]扩展选区  [Enter/y]确认划线  [d]删除选区划线  [v]重定位  [Esc]退出`
-      : ` ${ICONS.highlight} -- 光标模式 --  [h/j/k/l·w/b·0/$]移动光标  [v]开始拉选区  [d]删除光标处划线  [Esc]退出`;
+    if (state.visual.anchor) {
+      statusBar = ` ${ICONS.highlight} -- 选区划线 --  [h/j/k/l·w/b·0/$]扩展选区  [Enter/y]确认划线  [d]删除选区划线  [v]重定位  [Esc]退出`;
+    } else {
+      const curOff = getPositionStartOffset(layout, state.visual.lineIndex, state.visual.charIndex);
+      const hlUnderCursor = chapterHighlights.find(
+        (h) => h.startOffset <= curOff && curOff < h.endOffset,
+      );
+      if (hlUnderCursor) {
+        statusBar = hlUnderCursor.note
+          ? ` ${ICONS.comment} 批注: "${truncateWidth(hlUnderCursor.note.replace(/\s+/g, ' ').trim(), 26)}"  │  [K]编辑批注 [d]删除划线 [v]拉选区 [Esc]退出`
+          : ` ${ICONS.highlight} 光标在划线上  │  [K]添加批注 [d]删除划线 [v]拉选区 [Esc]退出`;
+      } else {
+        statusBar = ` ${ICONS.highlight} -- 光标模式 --  [h/j/k/l·w/b·0/$]移动  [v]拉选区  [K]划线上批注  [d]删划线  [Esc]退出`;
+      }
+    }
   } else {
     const imgCount = layout.images.length;
     const imgHint = imgCount > 0 ? ` · ${ICONS.image}[i](${imgCount})` : '';

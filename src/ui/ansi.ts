@@ -30,6 +30,7 @@ export const ANSI = {
   bgHeader: '\x1b[48;5;235m',
   bgCode: '\x1b[48;5;237m',
   bgNoteHighlight: '\x1b[48;5;58m',
+  bgNoteWithComment: '\x1b[48;5;94m',
   bgVisualSelect: '\x1b[48;5;24m',
 } as const;
 

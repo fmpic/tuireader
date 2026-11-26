@@ -14,7 +14,13 @@ import {
 } from '../storage/config-store.js';
 import { StateStore, type LocalBookRecord } from '../storage/state-store.js';
 import {
+  formatAnnotationSyncSummary,
+  syncBookAnnotations,
+  type AnnotationSyncSummary,
+} from '../sync/annotation-sync.js';
+import {
   BookOrbitClient,
+  BookOrbitError,
   normalizeServerUrl,
   sanitizeDownloadFilename,
   type CatalogBookDetail,
@@ -28,6 +34,7 @@ import {
   parseDocFragmentIndex,
   pushProgressToBookOrbit,
 } from '../sync/sync-engine.js';
+import { chapterHighlightToXPointer } from '../sync/xpointer.js';
 import { formatPercent } from './ansi.js';
 import { ICONS } from './icons.js';
 import { renderHelpModal } from './modals/help-modal.js';
@@ -44,6 +51,12 @@ import {
   renderImageModal,
   type ImageModalState,
 } from './modals/image-modal.js';
+import {
+  createNoteModal,
+  handleNoteModalKey,
+  renderNoteModal,
+  type NoteModalState,
+} from './modals/note-modal.js';
 import {
   createSettingsModal,
   handleSettingsModalKey,
@@ -106,7 +119,18 @@ type ActiveView = 'library' | 'catalog' | 'reader';
 type ActiveModal =
   | { kind: 'toc'; state: TocModalState }
   | { kind: 'highlights'; state: HighlightsModalState }
-  | { kind: 'sync'; state: SyncModalState; targetBook: LocalBookRecord; inReader: boolean }
+  | {
+      kind: 'note';
+      state: NoteModalState;
+      returnToHighlights?: { selectedIndex: number; scrollOffset: number };
+    }
+  | {
+      kind: 'sync';
+      state: SyncModalState;
+      targetBook: LocalBookRecord;
+      inReader: boolean;
+      annotationDetail?: string;
+    }
   | { kind: 'image'; state: ImageModalState }
   | { kind: 'settings'; state: SettingsModalState }
   | { kind: 'help' };
@@ -365,6 +389,9 @@ export class TuiReaderApp {
             cols,
             this.readerState?.chapterIndex ?? 0,
           );
+          break;
+        case 'note':
+          modalOverlay = renderNoteModal(this.modal.state, rows, cols);
           break;
         case 'sync':
           modalOverlay = renderSyncModal(this.modal.state, rows, cols);
@@ -643,6 +670,19 @@ export class TuiReaderApp {
           res.item.startOffset,
         );
         this.saveCurrentReaderProgress();
+      } else if (res.action === 'edit_note' && this.readerState) {
+        const chapterLabel =
+          this.readerState.book.chapters[res.item.chapterIndex]?.title ||
+          res.item.chapterTitle ||
+          `第 ${res.item.chapterIndex + 1} 章`;
+        this.modal = {
+          kind: 'note',
+          state: createNoteModal(res.item, chapterLabel),
+          returnToHighlights: {
+            selectedIndex: m.state.selectedIndex,
+            scrollOffset: m.state.scrollOffset,
+          },
+        };
       } else if (res.action === 'delete' && this.readerState) {
         this.stateStore.removeHighlight(this.readerState.book.partialMd5, res.item.id);
         this.readerState.highlights = this.stateStore.listHighlights(
@@ -659,6 +699,60 @@ export class TuiReaderApp {
       return;
     }
 
+    if (m.kind === 'note') {
+      const res = handleNoteModalKey(m.state, key);
+      if (res.action === 'close') {
+        if (m.returnToHighlights && this.readerState) {
+          const restored = createHighlightsModal(
+            this.readerState.highlights,
+            this.readerState.book.chapters,
+            this.readerState.chapterIndex,
+            getCurrentCharOffset(this.readerState),
+          );
+          restored.selectedIndex = Math.max(
+            0,
+            Math.min(restored.items.length - 1, m.returnToHighlights.selectedIndex),
+          );
+          restored.scrollOffset = m.returnToHighlights.scrollOffset;
+          this.modal = { kind: 'highlights', state: restored };
+        } else {
+          this.modal = null;
+        }
+        this.scheduleRender();
+      } else if (res.action === 'save' && this.readerState) {
+        this.stateStore.updateHighlightNote(
+          this.readerState.book.partialMd5,
+          res.highlightId,
+          res.note,
+        );
+        this.readerState.highlights = this.stateStore.listHighlights(
+          this.readerState.book.partialMd5,
+        );
+        this.refreshLibraryList();
+        if (m.returnToHighlights) {
+          const restored = createHighlightsModal(
+            this.readerState.highlights,
+            this.readerState.book.chapters,
+            this.readerState.chapterIndex,
+            getCurrentCharOffset(this.readerState),
+          );
+          restored.selectedIndex = Math.max(
+            0,
+            Math.min(restored.items.length - 1, m.returnToHighlights.selectedIndex),
+          );
+          restored.scrollOffset = m.returnToHighlights.scrollOffset;
+          this.modal = { kind: 'highlights', state: restored };
+          this.scheduleRender();
+        } else {
+          this.modal = null;
+          this.showToast(res.note ? `${ICONS.comment} 批注已保存` : '已清空批注');
+        }
+      } else {
+        this.scheduleRender();
+      }
+      return;
+    }
+
     if (m.kind === 'sync') {
       const res = handleSyncModalKey(m.state, key);
       if (res.action === 'close') {
@@ -667,7 +761,7 @@ export class TuiReaderApp {
       } else if (res.action === 'jump_remote') {
         await this.applyRemoteJump(m.targetBook, res.remote, m.inReader);
       } else if (res.action === 'push_local') {
-        await this.executeManualPush(m.targetBook, m.inReader);
+        await this.executeManualPush(m.targetBook, m.inReader, m.annotationDetail);
       } else {
         this.scheduleRender();
       }
@@ -1113,6 +1207,9 @@ export class TuiReaderApp {
         this.showToast(visRes.message);
       } else if (visRes.kind === 'create_highlight') {
         const chapter = st.book.chapters[st.chapterIndex];
+        const xp = chapter
+          ? chapterHighlightToXPointer(chapter, visRes.startOffset, visRes.endOffset, visRes.text)
+          : undefined;
         this.stateStore.saveHighlight(
           st.book.partialMd5,
           {
@@ -1121,12 +1218,39 @@ export class TuiReaderApp {
             startOffset: visRes.startOffset,
             endOffset: visRes.endOffset,
             text: visRes.text,
+            pos0: xp?.pos0,
+            pos1: xp?.pos1,
           },
           (mergedStart, mergedEnd) => extractChapterRangeText(layout, mergedStart, mergedEnd),
+          chapter
+            ? (mergedStart, mergedEnd, mergedText) =>
+                chapterHighlightToXPointer(chapter, mergedStart, mergedEnd, mergedText)
+            : undefined,
         );
         st.highlights = this.stateStore.listHighlights(st.book.partialMd5);
         this.refreshLibraryList();
-        this.showToast(`${ICONS.highlight} 已添加划线`);
+        this.showToast(`${ICONS.highlight} 已添加划线（光标移至划线上按 K 可添加批注）`);
+      } else if (visRes.kind === 'open_note') {
+        const targetHl = st.highlights.find(
+          (h) =>
+            h.chapterIndex === st.chapterIndex &&
+            h.startOffset <= visRes.charOffset &&
+            visRes.charOffset < h.endOffset,
+        );
+        if (!targetHl) {
+          this.showToast('请先将光标移到已有划线上，再按 Shift+K 添加或编辑批注');
+        } else {
+          const chapterLabel =
+            st.book.chapters[targetHl.chapterIndex]?.title ||
+            targetHl.chapterTitle ||
+            `第 ${targetHl.chapterIndex + 1} 章`;
+          this.clearToast();
+          this.modal = {
+            kind: 'note',
+            state: createNoteModal(targetHl, chapterLabel),
+          };
+          this.scheduleRender();
+        }
       } else if (visRes.kind === 'delete_range') {
         const removed = this.stateStore.removeHighlightsInRange(
           st.book.partialMd5,
@@ -1664,6 +1788,55 @@ export class TuiReaderApp {
     }
   }
 
+  private async syncAnnotationsForBook(
+    client: BookOrbitClient,
+    book: LocalBookRecord,
+    partialMd5: string,
+    inReader: boolean,
+  ): Promise<AnnotationSyncSummary | null> {
+    let parsedBook: ParsedBook | null = null;
+    let shouldClose = false;
+
+    try {
+      if (inReader && this.readerState && this.readerState.book.partialMd5 === book.partialMd5) {
+        parsedBook = this.readerState.book;
+      } else if (fs.existsSync(book.filePath)) {
+        parsedBook = await loadBook(book.filePath);
+        shouldClose = true;
+      } else {
+        return null;
+      }
+
+      const stored = this.stateStore.getByHash(book.partialMd5);
+      const localHighlights = this.stateStore.listHighlights(book.partialMd5);
+      const out = await syncBookAnnotations({
+        client,
+        partialMd5,
+        book: parsedBook,
+        highlights: localHighlights,
+        syncState: stored?.annotationSync,
+        bookorbitFileId: stored?.bookorbitFileId,
+      });
+
+      if (!out.summary.unmatched) {
+        this.stateStore.setBookHighlightsAndSyncState(
+          book.partialMd5,
+          out.highlights,
+          out.syncState,
+        );
+        if (inReader && this.readerState && this.readerState.book.partialMd5 === book.partialMd5) {
+          this.readerState.highlights = this.stateStore.listHighlights(book.partialMd5);
+        }
+        this.refreshLibraryList();
+      }
+      return out.summary;
+    } finally {
+      if (shouldClose && parsedBook) {
+        parsedBook.close();
+      }
+    }
+  }
+
   private async triggerManualSync(book: LocalBookRecord, inReader: boolean): Promise<void> {
     const client = this.createBookOrbitClient();
     if (!client) {
@@ -1685,6 +1858,42 @@ export class TuiReaderApp {
     this.modal = { kind: 'sync', state: syncModal, targetBook: book, inReader };
     this.scheduleRender();
 
+    let annSummary: AnnotationSyncSummary | null = null;
+    let annErrorMsg: string | null = null;
+    try {
+      annSummary = await this.syncAnnotationsForBook(client, book, partialMd5, inReader);
+    } catch (err) {
+      if (err instanceof BookOrbitError && (err.statusCode === 401 || err.statusCode === 403)) {
+        syncModal.phase = {
+          kind: 'result',
+          ok: false,
+          title: '同步失败',
+          detail: err.message,
+        };
+        this.scheduleRender();
+        return;
+      }
+      annErrorMsg = err instanceof Error ? err.message : String(err);
+    }
+
+    if (annSummary?.unmatched) {
+      syncModal.phase = {
+        kind: 'result',
+        ok: false,
+        title: '未在 BookOrbit 中匹配到此书',
+        detail: 'BookOrbit 中未匹配到此文件哈希（请确认已从 BookOrbit 下载或在网页端关联哈希）',
+      };
+      this.scheduleRender();
+      return;
+    }
+
+    const annDetail = annErrorMsg
+      ? `划线批注同步异常：${annErrorMsg}`
+      : formatAnnotationSyncSummary(annSummary);
+    if (this.modal?.kind === 'sync') {
+      this.modal.annotationDetail = annDetail || undefined;
+    }
+
     const localSnapshot = {
       partialMd5,
       percentage: inReader && this.readerState ? getCurrentPercentage(this.readerState) : book.progress.percentage,
@@ -1698,14 +1907,14 @@ export class TuiReaderApp {
         kind: 'result',
         ok: false,
         title: result.kind === 'unmatched' ? '未在 BookOrbit 中匹配到此书' : '同步失败',
-        detail: result.message,
+        detail: [result.message, annDetail].filter(Boolean).join('\n'),
       };
       this.scheduleRender();
       return;
     }
 
     if (result.kind === 'remote_empty') {
-      await this.executeManualPush(book, inReader);
+      await this.executeManualPush(book, inReader, annDetail);
       return;
     }
 
@@ -1714,9 +1923,9 @@ export class TuiReaderApp {
       this.refreshLibraryList();
       syncModal.phase = {
         kind: 'result',
-        ok: true,
-        title: `阅读进度已一致 (${formatPercent(result.remote.percentage)})`,
-        detail: '本地与 BookOrbit 远端位置相同，无需覆盖。',
+        ok: !annErrorMsg,
+        title: `阅读进度与划线已同步 (${formatPercent(result.remote.percentage)})`,
+        detail: ['本地与 BookOrbit 远端阅读位置一致。', annDetail].filter(Boolean).join('\n'),
       };
       this.scheduleRender();
       return;
@@ -1731,6 +1940,7 @@ export class TuiReaderApp {
       remoteIsAhead: result.remoteIsAhead,
       remoteIsNewer: result.remoteIsNewer,
       selectedOption: result.remoteIsAhead ? 0 : 1,
+      ...(annDetail ? { annotationDetail: annDetail } : {}),
     };
     this.scheduleRender();
   }
@@ -1767,7 +1977,11 @@ export class TuiReaderApp {
     this.showToast(`${ICONS.check} 已跳转到 BookOrbit 远端进度 ${formatPercent(remote.percentage)}`);
   }
 
-  private async executeManualPush(book: LocalBookRecord, inReader: boolean): Promise<void> {
+  private async executeManualPush(
+    book: LocalBookRecord,
+    inReader: boolean,
+    annotationDetail?: string,
+  ): Promise<void> {
     const client = this.createBookOrbitClient();
     if (!client) return;
     if (this.modal?.kind === 'sync') {
@@ -1791,14 +2005,19 @@ export class TuiReaderApp {
           kind: 'result',
           ok: true,
           title: `已推送进度 ${formatPercent(pct)} 到 BookOrbit`,
-          detail: '其他设备（Web 端 / KOReader）现在可以拉取到此阅读位置。',
+          detail: [
+            '其他设备（Web 端 / KOReader）现在可以拉取到此阅读位置。',
+            annotationDetail,
+          ]
+            .filter(Boolean)
+            .join('\n'),
         };
       } else {
         this.modal.state.phase = {
           kind: 'result',
           ok: false,
           title: res.unmatched ? 'BookOrbit 未匹配到此文件' : '推送失败',
-          detail: res.message,
+          detail: [res.message, annotationDetail].filter(Boolean).join('\n'),
         };
       }
       this.scheduleRender();
