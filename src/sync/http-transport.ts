@@ -375,7 +375,6 @@ async function performSingleRequest(
         method,
         path: `${target.pathname}${target.search}`,
         headers: reqHeaders,
-        agent: false,
         createConnection: () => finalSocket,
       };
     }

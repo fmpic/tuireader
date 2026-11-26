@@ -128,7 +128,7 @@ export function normalizeServerUrl(input: string): string | null {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password) return null;
 
-  let normalized = trimmed.replace(/\/+$/, '');
+  let normalized = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
   normalized = normalized.replace(/\/api\/v1\/koreader$/i, '/api/v1');
   if (!/\/api\/v1$/i.test(normalized)) {
     normalized = `${normalized}/api/v1`;
