@@ -18,6 +18,7 @@ export const ICONS = {
   file: '\uf15b', // nf-fa-file
   folder: '\uf07b', // nf-fa-folder
   bookmark: '\uf02e', // nf-fa-bookmark
+  highlight: '\uf040', // nf-fa-pencil
   help: '\uf059', // nf-fa-question_circle
   warning: '\uf071', // nf-fa-exclamation_triangle
   chevronRight: '\uf054', // nf-fa-chevron_right

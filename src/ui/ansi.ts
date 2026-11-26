@@ -29,6 +29,8 @@ export const ANSI = {
   bgHighlight: '\x1b[48;5;238m',
   bgHeader: '\x1b[48;5;235m',
   bgCode: '\x1b[48;5;237m',
+  bgNoteHighlight: '\x1b[48;5;58m',
+  bgVisualSelect: '\x1b[48;5;24m',
 } as const;
 
 export function moveTo(row: number, col: number): string {

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { BookChapter } from '../src/formats/types.js';
 import {
   bookPositionToPercentage,
+  extractChapterRangeText,
   findLineIndexForCharOffset,
   layoutChapter,
   percentageToBookPosition,
@@ -97,5 +98,48 @@ describe('Layout & CJK reflow engine', () => {
       },
     );
     expect(findLineIndexForCharOffset(layout, 25)).toBeGreaterThan(0);
+  });
+
+  it('preserves exact character offsets across line wraps and width changes for highlights', () => {
+    const chapter: BookChapter = {
+      index: 0,
+      id: 'ch0',
+      href: 'ch0.xhtml',
+      title: '测试章',
+      charCount: 200,
+      charOffsetStart: 0,
+      blocks: [
+        { type: 'heading', level: 1, text: '第一章' },
+        {
+          type: 'paragraph',
+          spans: [{ text: '人生如逆旅，我亦是行人。Hello world from terminal reader.' }],
+        },
+      ],
+    };
+
+    const narrow = layoutChapter(chapter, {
+      width: 26,
+      maxImageRows: 10,
+      cellSize: { cellWidthPx: 10, cellHeightPx: 20 },
+      showImages: false,
+      imageDimensions: new Map(),
+    });
+    const wide = layoutChapter(chapter, {
+      width: 72,
+      maxImageRows: 10,
+      cellSize: { cellWidthPx: 10, cellHeightPx: 20 },
+      showImages: false,
+      imageDimensions: new Map(),
+    });
+
+    // Heading "第一章" occupies [0..3), so paragraph starts at offset 3.
+    // Highlighting "我亦是行人。Hello world" across wrapped lines should yield identical text on both widths!
+    const target = '我亦是行人。Hello world';
+    const fullPara = '人生如逆旅，我亦是行人。Hello world from terminal reader.';
+    const startOffset = 3 + fullPara.indexOf(target);
+    const endOffset = startOffset + target.length;
+
+    expect(extractChapterRangeText(narrow, startOffset, endOffset)).toBe(target);
+    expect(extractChapterRangeText(wide, startOffset, endOffset)).toBe(target);
   });
 });

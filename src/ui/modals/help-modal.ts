@@ -34,6 +34,8 @@ export function renderHelpModal(context: 'library' | 'catalog' | 'reader', rows:
       ['C-f / C-b / Space', '向下 / 向上翻整页 (PgDn / PgUp)'],
       ['gg / G', '跳至本章开头 / 末尾'],
       ['h / l', '上一章末尾 / 下一章开头'],
+      ['v', '进入光标模式，再按 v 拉选区，Enter 划线 / d 删除'],
+      ['m / H', '打开划线列表弹窗（支持跳转与删除）'],
       ['t', '打开目录 (TOC) 跳转'],
       ['i / I', '全屏看图 (Kitty) / 开关正文内嵌图片'],
       ['s', '手动与 BookOrbit 同步阅读进度'],

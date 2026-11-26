@@ -1,10 +1,21 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import type { ParsedBook } from '../src/formats/types.js';
 import { KittyImageCache } from '../src/graphics/image-cache.js';
 import type { KittyCapabilities } from '../src/graphics/kitty.js';
+import { extractChapterRangeText } from '../src/reader/layout.js';
 import { createDefaultConfig } from '../src/storage/config-store.js';
+import { StateStore } from '../src/storage/state-store.js';
+import { ANSI } from '../src/ui/ansi.js';
 import { renderHelpModal } from '../src/ui/modals/help-modal.js';
+import {
+  createHighlightsModal,
+  handleHighlightsModalKey,
+  renderHighlightsModal,
+} from '../src/ui/modals/highlights-modal.js';
 import { renderImageModal } from '../src/ui/modals/image-modal.js';
 import { createSettingsModal, handleSettingsModalKey, renderSettingsModal } from '../src/ui/modals/settings-modal.js';
 import { handleSyncModalKey, renderSyncModal, type SyncModalState } from '../src/ui/modals/sync-modal.js';
@@ -14,7 +25,9 @@ import { createCatalogViewState, renderCatalogView } from '../src/ui/views/catal
 import { createLibraryViewState, renderLibraryView } from '../src/ui/views/library-view.js';
 import {
   createReaderViewState,
+  enterReaderVisualMode,
   handleReaderNavigationKey,
+  handleReaderVisualKey,
   renderReaderView,
 } from '../src/ui/views/reader-view.js';
 
@@ -315,5 +328,189 @@ describe('TUI views, modals, key parser, and Kitty inline scrolling crop', () =>
 
     const firstChWarn = await handleReaderNavigationKey(reader, keyOf('h'), rows, cols, cache, MOCK_KITTY);
     expect(firstChWarn).toEqual({ progressChanged: false, toast: '已是第一章' });
+  });
+
+  it('supports Vim visual selection highlighting, persistent storage, reflow rendering, and highlights modal jump/delete', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tuireader-hl-test-'));
+    const stateFile = path.join(tmpDir, 'state.json');
+    const store = new StateStore(stateFile);
+
+    const bookHash = 'd'.repeat(32);
+    store.upsertBook({
+      partialMd5: bookHash,
+      filePath: '/tmp/hl-book.epub',
+      format: 'epub',
+      title: '划线测试书',
+      authors: ['苏轼'],
+      progress: { chapterIndex: 0, charOffset: 0, percentage: 0, updatedAt: 1700000000 },
+      addedAt: 1700000000,
+    });
+
+    const book: ParsedBook = {
+      filePath: '/tmp/hl-book.epub',
+      format: 'epub',
+      partialMd5: bookHash,
+      metadata: { title: '划线测试书', authors: ['苏轼'] },
+      toc: [
+        { label: '第一章 临江仙', chapterIndex: 0, depth: 0 },
+        { label: '第二章 定风波', chapterIndex: 1, depth: 0 },
+      ],
+      totalChars: 200,
+      chapters: [
+        {
+          index: 0,
+          id: 'c0',
+          href: 'c0.xhtml',
+          title: '第一章 临江仙',
+          charCount: 100,
+          charOffsetStart: 0,
+          blocks: [
+            { type: 'heading', level: 1, text: '第一章 临江仙' },
+            { type: 'paragraph', spans: [{ text: '夜饮东坡醒复醉，归来仿佛三更。长恨此身非我有，何时忘却营营。' }] },
+          ],
+        },
+        {
+          index: 1,
+          id: 'c1',
+          href: 'c1.xhtml',
+          title: '第二章 定风波',
+          charCount: 100,
+          charOffsetStart: 100,
+          blocks: [
+            { type: 'heading', level: 1, text: '第二章 定风波' },
+            { type: 'paragraph', spans: [{ text: '莫听穿林打叶声，何妨吟啸且徐行。一蓑烟雨任平生。' }] },
+          ],
+        },
+      ],
+      async getImage() {
+        return null;
+      },
+      close() {},
+    };
+
+    const cache = new KittyImageCache(4);
+    const reader = createReaderViewState(book, 0, 60, false);
+    const rows = 18;
+    const cols = 80;
+    const keyOf = (seq: string) => parseKeySequence(seq)[0]!;
+
+    // Empty highlights modal renders clean empty prompt
+    const emptyModal = createHighlightsModal([], book.chapters, 0, 0);
+    expect(renderHighlightsModal(emptyModal, rows, cols, 0)).toContain('当前书籍暂无划线记录');
+
+    // 1. Press v to enter cursor mode
+    const enterRes = await enterReaderVisualMode(reader, rows, cols, cache, MOCK_KITTY);
+    expect(enterRes.ok).toBe(true);
+    expect(reader.visual).not.toBeNull();
+    expect(reader.visual!.anchor).toBeNull();
+
+    const cursorFrame = await renderReaderView(reader, rows, cols, '', cache, MOCK_KITTY, false);
+    expect(cursorFrame.textFrame).toContain('-- 光标模式 --');
+    expect(cursorFrame.textFrame).toContain(ANSI.inverse);
+
+    // 2. Move down to paragraph line (`j`), press `v` to start visual selection, move right 6 chars (`l` x 6) to select "夜饮东坡醒复醉", press Enter
+    await handleReaderVisualKey(reader, keyOf('j'), rows, cols, cache, MOCK_KITTY);
+    await handleReaderVisualKey(reader, keyOf('v'), rows, cols, cache, MOCK_KITTY);
+    expect(reader.visual!.anchor).not.toBeNull();
+
+    for (let i = 0; i < 6; i++) {
+      await handleReaderVisualKey(reader, keyOf('l'), rows, cols, cache, MOCK_KITTY);
+    }
+
+    const selFrame = await renderReaderView(reader, rows, cols, '', cache, MOCK_KITTY, false);
+    expect(selFrame.textFrame).toContain('-- 选区划线 --');
+    expect(selFrame.textFrame).toContain(ANSI.bgVisualSelect);
+
+    const confirmRes = await handleReaderVisualKey(reader, keyOf('\r'), rows, cols, cache, MOCK_KITTY);
+    expect(confirmRes).toMatchObject({
+      kind: 'create_highlight',
+      text: '夜饮东坡醒复醉',
+    });
+    expect(reader.visual).toBeNull();
+
+    if (confirmRes.kind === 'create_highlight') {
+      store.saveHighlight(
+        bookHash,
+        {
+          chapterIndex: 0,
+          chapterTitle: book.chapters[0]!.title,
+          startOffset: confirmRes.startOffset,
+          endOffset: confirmRes.endOffset,
+          text: confirmRes.text,
+        },
+        (s, e) => extractChapterRangeText(reader.layout!, s, e),
+      );
+    }
+
+    // Add a second highlight in chapter 1 as well
+    store.saveHighlight(bookHash, {
+      chapterIndex: 1,
+      chapterTitle: book.chapters[1]!.title,
+      startOffset: 24,
+      endOffset: 31,
+      text: '一蓑烟雨任平生',
+    });
+
+    // Verify upsertBook preserves existing highlights on reload
+    store.upsertBook({
+      partialMd5: bookHash,
+      filePath: '/tmp/hl-book.epub',
+      format: 'epub',
+      title: '划线测试书',
+      authors: ['苏轼'],
+      progress: { chapterIndex: 0, charOffset: 0, percentage: 0.1, updatedAt: 1700000100 },
+      addedAt: 1700000000,
+    });
+    const persisted = new StateStore(stateFile).listHighlights(bookHash);
+    expect(persisted).toHaveLength(2);
+    expect(persisted[0]!.text).toBe('夜饮东坡醒复醉');
+    expect(persisted[1]!.text).toBe('一蓑烟雨任平生');
+
+    // 3. Render reader with narrower maxWidth (reflow) and verify highlight ANSI styling remains intact
+    reader.highlights = persisted;
+    reader.maxWidth = 32;
+    reader.lastLayoutKey = '';
+    const hlFrame = await renderReaderView(reader, rows, cols, '', cache, MOCK_KITTY, false);
+    expect(hlFrame.textFrame).toContain(ANSI.bgNoteHighlight);
+    expect(hlFrame.textFrame).toContain('[m](2)');
+
+    // 4. Open highlights modal, navigate to 2nd highlight ("一蓑烟雨任平生"), jump, and delete
+    const hlModal = createHighlightsModal(reader.highlights, book.chapters, 0, 0);
+    const modalRendered = renderHighlightsModal(hlModal, rows, cols, 0);
+    expect(modalRendered).toContain('划线列表 (1/2)');
+    expect(modalRendered).toContain('夜饮东坡醒复醉');
+    expect(modalRendered).toContain('一蓑烟雨任平生');
+
+    handleHighlightsModalKey(hlModal, keyOf('j'), 8);
+    expect(hlModal.selectedIndex).toBe(1);
+
+    const jumpRes = handleHighlightsModalKey(hlModal, keyOf('\r'), 8);
+    expect(jumpRes).toMatchObject({
+      action: 'jump',
+      item: { chapterIndex: 1, text: '一蓑烟雨任平生' },
+    });
+
+    const delRes = handleHighlightsModalKey(hlModal, keyOf('d'), 8);
+    expect(delRes).toMatchObject({
+      action: 'delete',
+      item: { chapterIndex: 1, text: '一蓑烟雨任平生' },
+    });
+
+    // 5. Deleting highlight at cursor via `v` -> `j` -> `d`
+    await enterReaderVisualMode(reader, rows, cols, cache, MOCK_KITTY);
+    await handleReaderVisualKey(reader, keyOf('j'), rows, cols, cache, MOCK_KITTY);
+    const delAtCursor = await handleReaderVisualKey(reader, keyOf('d'), rows, cols, cache, MOCK_KITTY);
+    expect(delAtCursor.kind).toBe('delete_at_cursor');
+    if (delAtCursor.kind === 'delete_at_cursor') {
+      const removed = store.removeHighlightsInRange(
+        bookHash,
+        0,
+        delAtCursor.charOffset,
+        delAtCursor.charOffset + 1,
+      );
+      expect(removed).toBe(1);
+    }
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

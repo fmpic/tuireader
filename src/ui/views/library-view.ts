@@ -167,6 +167,9 @@ export async function renderLibraryView(
       if (selectedBook.readStatus) {
         detailLines.push(`${ANSI.dim}${ICONS.dot} 状态:${ANSI.reset} ${formatReadStatus(selectedBook.readStatus)}`);
       }
+      if (selectedBook.highlights && selectedBook.highlights.length > 0) {
+        detailLines.push(`${ANSI.dim}${ICONS.highlight} 划线:${ANSI.reset} ${selectedBook.highlights.length} 处`);
+      }
       detailLines.push(
         `${ANSI.dim}${ICONS.sync} 同步:${ANSI.reset} ${selectedBook.lastSyncedAt ? formatTimestamp(selectedBook.lastSyncedAt) : '尚未手动同步'}`,
       );

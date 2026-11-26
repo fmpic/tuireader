@@ -6,6 +6,7 @@ import { isSupportedBookExtension, loadBook } from '../formats/loader.js';
 import type { ParsedBook } from '../formats/types.js';
 import { KittyImageCache } from '../graphics/image-cache.js';
 import { probeKittyCapabilities, type KittyCapabilities } from '../graphics/kitty.js';
+import { extractChapterRangeText } from '../reader/layout.js';
 import {
   ConfigStore,
   hashPasswordMd5,
@@ -30,6 +31,14 @@ import {
 import { formatPercent } from './ansi.js';
 import { ICONS } from './icons.js';
 import { renderHelpModal } from './modals/help-modal.js';
+import {
+  buildHighlightModalItems,
+  createHighlightsModal,
+  getHighlightsModalListHeight,
+  handleHighlightsModalKey,
+  renderHighlightsModal,
+  type HighlightsModalState,
+} from './modals/highlights-modal.js';
 import {
   handleImageModalKey,
   renderImageModal,
@@ -72,10 +81,12 @@ import {
 import {
   createReaderViewState,
   ensureChapterLayout,
+  enterReaderVisualMode,
   findVisibleImageIndex,
   getCurrentCharOffset,
   getCurrentPercentage,
   handleReaderNavigationKey,
+  handleReaderVisualKey,
   jumpToPercentage,
   renderReaderView,
   searchInBook,
@@ -94,6 +105,7 @@ type ActiveView = 'library' | 'catalog' | 'reader';
 
 type ActiveModal =
   | { kind: 'toc'; state: TocModalState }
+  | { kind: 'highlights'; state: HighlightsModalState }
   | { kind: 'sync'; state: SyncModalState; targetBook: LocalBookRecord; inReader: boolean }
   | { kind: 'image'; state: ImageModalState }
   | { kind: 'settings'; state: SettingsModalState }
@@ -346,6 +358,14 @@ export class TuiReaderApp {
             this.readerState?.chapterIndex ?? 0,
           );
           break;
+        case 'highlights':
+          modalOverlay = renderHighlightsModal(
+            this.modal.state,
+            rows,
+            cols,
+            this.readerState?.chapterIndex ?? 0,
+          );
+          break;
         case 'sync':
           modalOverlay = renderSyncModal(this.modal.state, rows, cols);
           break;
@@ -508,6 +528,22 @@ export class TuiReaderApp {
       };
       return;
     }
+    if (
+      (cmd === 'marks' || cmd === 'highlights' || cmd === 'hl' || cmd === 'notes') &&
+      this.activeView === 'reader' &&
+      this.readerState
+    ) {
+      this.modal = {
+        kind: 'highlights',
+        state: createHighlightsModal(
+          this.readerState.highlights,
+          this.readerState.book.chapters,
+          this.readerState.chapterIndex,
+          getCurrentCharOffset(this.readerState),
+        ),
+      };
+      return;
+    }
 
     // Reader percentage jump (`:50%`) or chapter jump (`:3`)
     if (this.activeView === 'reader' && this.readerState) {
@@ -563,6 +599,7 @@ export class TuiReaderApp {
         this.modal = null;
       } else if (res.action === 'select' && this.readerState) {
         this.modal = null;
+        this.readerState.visual = null;
         this.readerState.chapterIndex = res.item.chapterIndex;
         this.readerState.lastLayoutKey = '';
         const { cols } = this.terminal.getSize();
@@ -580,6 +617,43 @@ export class TuiReaderApp {
           this.readerState.scrollTop = 0;
         }
         this.saveCurrentReaderProgress();
+      }
+      this.scheduleRender();
+      return;
+    }
+
+    if (m.kind === 'highlights') {
+      const { rows, cols } = this.terminal.getSize();
+      const listH = getHighlightsModalListHeight(rows, m.state.items.length);
+      const res = handleHighlightsModalKey(m.state, key, listH);
+      if (res.action === 'close') {
+        this.modal = null;
+      } else if (res.action === 'jump' && this.readerState) {
+        this.modal = null;
+        this.clearToast();
+        this.readerState.visual = null;
+        this.readerState.chapterIndex = res.item.chapterIndex;
+        this.readerState.lastLayoutKey = '';
+        await ensureChapterLayout(
+          this.readerState,
+          rows,
+          cols,
+          this.imageCache,
+          this.kitty,
+          res.item.startOffset,
+        );
+        this.saveCurrentReaderProgress();
+      } else if (res.action === 'delete' && this.readerState) {
+        this.stateStore.removeHighlight(this.readerState.book.partialMd5, res.item.id);
+        this.readerState.highlights = this.stateStore.listHighlights(
+          this.readerState.book.partialMd5,
+        );
+        m.state.items = buildHighlightModalItems(
+          this.readerState.highlights,
+          this.readerState.book.chapters,
+        );
+        m.state.selectedIndex = Math.max(0, Math.min(m.state.items.length - 1, m.state.selectedIndex));
+        this.refreshLibraryList();
       }
       this.scheduleRender();
       return;
@@ -1023,6 +1097,60 @@ export class TuiReaderApp {
 
     const layout = await ensureChapterLayout(st, rows, cols, this.imageCache, this.kitty);
 
+    if (st.visual) {
+      this.clearPendingKey();
+      const visRes = await handleReaderVisualKey(st, key, rows, cols, this.imageCache, this.kitty);
+      if (visRes.kind === 'moved') {
+        this.clearToast();
+        if (visRes.scrollChanged) {
+          this.saveCurrentReaderProgress();
+        }
+        this.scheduleRender();
+      } else if (visRes.kind === 'exit') {
+        this.clearToast();
+        this.scheduleRender();
+      } else if (visRes.kind === 'toast') {
+        this.showToast(visRes.message);
+      } else if (visRes.kind === 'create_highlight') {
+        const chapter = st.book.chapters[st.chapterIndex];
+        this.stateStore.saveHighlight(
+          st.book.partialMd5,
+          {
+            chapterIndex: st.chapterIndex,
+            chapterTitle: chapter?.title,
+            startOffset: visRes.startOffset,
+            endOffset: visRes.endOffset,
+            text: visRes.text,
+          },
+          (mergedStart, mergedEnd) => extractChapterRangeText(layout, mergedStart, mergedEnd),
+        );
+        st.highlights = this.stateStore.listHighlights(st.book.partialMd5);
+        this.refreshLibraryList();
+        this.showToast(`${ICONS.highlight} 已添加划线`);
+      } else if (visRes.kind === 'delete_range') {
+        const removed = this.stateStore.removeHighlightsInRange(
+          st.book.partialMd5,
+          st.chapterIndex,
+          visRes.startOffset,
+          visRes.endOffset,
+        );
+        st.highlights = this.stateStore.listHighlights(st.book.partialMd5);
+        this.refreshLibraryList();
+        this.showToast(removed > 0 ? `已删除 ${removed} 条划线` : '选区内没有已有划线');
+      } else if (visRes.kind === 'delete_at_cursor') {
+        const removed = this.stateStore.removeHighlightsInRange(
+          st.book.partialMd5,
+          st.chapterIndex,
+          visRes.charOffset,
+          visRes.charOffset + 1,
+        );
+        st.highlights = this.stateStore.listHighlights(st.book.partialMd5);
+        this.refreshLibraryList();
+        this.showToast(removed > 0 ? '已删除光标处划线' : '光标处没有已有划线');
+      }
+      return;
+    }
+
     // Handle Vim `gg` chord -> jump to top of chapter
     if (key.name === 'g' && !key.ctrl && !key.meta) {
       if (this.pendingKey === 'g') {
@@ -1056,6 +1184,31 @@ export class TuiReaderApp {
       } else {
         this.scheduleRender();
       }
+      return;
+    }
+
+    if (key.name === 'v' && !key.ctrl && !key.meta) {
+      const res = await enterReaderVisualMode(st, rows, cols, this.imageCache, this.kitty);
+      if (!res.ok && res.toast) {
+        this.showToast(res.toast);
+      } else {
+        this.clearToast();
+        this.scheduleRender();
+      }
+      return;
+    }
+
+    if ((key.name === 'm' || key.name === 'H') && !key.ctrl && !key.meta) {
+      this.modal = {
+        kind: 'highlights',
+        state: createHighlightsModal(
+          st.highlights,
+          st.book.chapters,
+          st.chapterIndex,
+          getCurrentCharOffset(st),
+        ),
+      };
+      this.scheduleRender();
       return;
     }
 
@@ -1167,6 +1320,7 @@ export class TuiReaderApp {
     this.clearToast();
     const { rows, cols } = this.terminal.getSize();
     const viewportRows = Math.max(4, rows - 2);
+    st.visual = null;
     st.chapterIndex = Math.max(0, Math.min(st.book.chapters.length - 1, targetIdx));
     st.lastLayoutKey = '';
     const layout = await ensureChapterLayout(st, rows, cols, this.imageCache, this.kitty, 0);
@@ -1184,6 +1338,7 @@ export class TuiReaderApp {
     if (!match) return;
     st.searchMatchIndex = index;
     const { rows, cols } = this.terminal.getSize();
+    st.visual = null;
     st.chapterIndex = match.chapterIndex;
     st.lastLayoutKey = '';
     await ensureChapterLayout(st, rows, cols, this.imageCache, this.kitty, match.charOffset);
@@ -1239,6 +1394,7 @@ export class TuiReaderApp {
       record.progress.chapterIndex,
       cfg.reader.maxWidth,
       cfg.reader.showImages,
+      this.stateStore.listHighlights(book.partialMd5),
     );
     const { rows, cols } = this.terminal.getSize();
     if (

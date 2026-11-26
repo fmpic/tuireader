@@ -11,6 +11,9 @@ export interface StyledSegment {
   underline?: boolean;
   dim?: boolean;
   headingLevel?: number;
+  highlight?: boolean;
+  visualSelect?: boolean;
+  cursor?: boolean;
 }
 
 export type VisualLine =
@@ -21,6 +24,7 @@ export type VisualLine =
       indent: number;
       prefix?: string;
       charOffset: number;
+      charOffsets?: number[];
     }
   | {
       kind: 'blank';
@@ -66,10 +70,16 @@ interface CharUnit {
   char: string;
   width: number;
   style: Omit<StyledSegment, 'text'>;
+  charOffset: number;
 }
 
-function spansToUnits(spans: TextSpan[], baseStyle: Omit<StyledSegment, 'text'> = {}): CharUnit[] {
+function spansToUnits(
+  spans: TextSpan[],
+  baseStyle: Omit<StyledSegment, 'text'> = {},
+  baseCharOffset = 0,
+): { units: CharUnit[]; nextCharOffset: number } {
   const units: CharUnit[] = [];
+  let offset = baseCharOffset;
   for (const span of spans) {
     const style: Omit<StyledSegment, 'text'> = {
       ...baseStyle,
@@ -83,10 +93,12 @@ function spansToUnits(spans: TextSpan[], baseStyle: Omit<StyledSegment, 'text'> 
         char: ch,
         width: Math.max(0, stringWidth(ch)),
         style,
+        charOffset: offset,
       });
+      offset += ch.length;
     }
   }
-  return units;
+  return { units, nextCharOffset: offset };
 }
 
 function sameStyle(a: Omit<StyledSegment, 'text'>, b: Omit<StyledSegment, 'text'>): boolean {
@@ -96,6 +108,9 @@ function sameStyle(a: Omit<StyledSegment, 'text'>, b: Omit<StyledSegment, 'text'
     Boolean(a.code) === Boolean(b.code) &&
     Boolean(a.underline) === Boolean(b.underline) &&
     Boolean(a.dim) === Boolean(b.dim) &&
+    Boolean(a.highlight) === Boolean(b.highlight) &&
+    Boolean(a.visualSelect) === Boolean(b.visualSelect) &&
+    Boolean(a.cursor) === Boolean(b.cursor) &&
     a.headingLevel === b.headingLevel
   );
 }
@@ -126,12 +141,25 @@ export function wrapStyledSpans(
   spans: TextSpan[],
   maxWidth: number,
   baseStyle: Omit<StyledSegment, 'text'> = {},
-): { segments: StyledSegment[]; plainText: string; charDelta: number }[] {
+  baseCharOffset = 0,
+): {
+  segments: StyledSegment[];
+  plainText: string;
+  charDelta: number;
+  lineCharOffset: number;
+  charOffsets: number[];
+}[] {
   const safeWidth = Math.max(10, maxWidth);
-  const units = spansToUnits(spans, baseStyle);
+  const { units } = spansToUnits(spans, baseStyle, baseCharOffset);
   if (units.length === 0) return [];
 
-  const lines: { segments: StyledSegment[]; plainText: string; charDelta: number }[] = [];
+  const lines: {
+    segments: StyledSegment[];
+    plainText: string;
+    charDelta: number;
+    lineCharOffset: number;
+    charOffsets: number[];
+  }[] = [];
   let start = 0;
 
   while (start < units.length) {
@@ -187,7 +215,15 @@ export function wrapStyledSpans(
 
     const slice = units.slice(start, trimmedEnd);
     const { segments, plainText } = unitsToSegments(slice);
-    lines.push({ segments, plainText, charDelta: splitAt - start });
+    const charOffsets = slice.map((u) => u.charOffset);
+    const lineCharOffset = charOffsets[0] ?? units[start]!.charOffset;
+    lines.push({
+      segments,
+      plainText,
+      charDelta: splitAt - start,
+      lineCharOffset,
+      charOffsets,
+    });
     start = splitAt;
   }
 
@@ -220,6 +256,7 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
           [{ text: block.text, bold: true }],
           availWidth,
           { headingLevel: block.level },
+          charOffset,
         );
         for (const w of wrapped) {
           lines.push({
@@ -228,17 +265,19 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
             plainText: w.plainText,
             indent,
             prefix,
-            charOffset,
+            charOffset: w.lineCharOffset,
+            charOffsets: w.charOffsets,
           });
-          charOffset += w.charDelta;
         }
+        charOffset += Math.max(1, block.text.length);
         lines.push({ kind: 'blank', charOffset });
         break;
       }
 
       case 'paragraph': {
         recordAnchor(block.anchor);
-        const wrapped = wrapStyledSpans(block.spans, availWidth);
+        const blockLen = block.spans.reduce((acc, s) => acc + s.text.length, 0);
+        const wrapped = wrapStyledSpans(block.spans, availWidth, {}, charOffset);
         for (const w of wrapped) {
           lines.push({
             kind: 'text',
@@ -246,10 +285,11 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
             plainText: w.plainText,
             indent,
             prefix,
-            charOffset,
+            charOffset: w.lineCharOffset,
+            charOffsets: w.charOffsets,
           });
-          charOffset += w.charDelta;
         }
+        charOffset += Math.max(1, blockLen);
         lines.push({ kind: 'blank', charOffset });
         break;
       }
@@ -260,7 +300,8 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
         const bulletPrefix = `${block.bullet} `;
         const bulletWidth = stringWidth(bulletPrefix);
         const firstAvail = Math.max(16, width - itemIndent - bulletWidth);
-        const wrapped = wrapStyledSpans(block.spans, firstAvail);
+        const blockLen = block.spans.reduce((acc, s) => acc + s.text.length, 0);
+        const wrapped = wrapStyledSpans(block.spans, firstAvail, {}, charOffset);
         wrapped.forEach((w, idx) => {
           lines.push({
             kind: 'text',
@@ -268,17 +309,22 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
             plainText: w.plainText,
             indent: idx === 0 ? itemIndent : itemIndent + bulletWidth,
             prefix: idx === 0 ? bulletPrefix : prefix,
-            charOffset,
+            charOffset: w.lineCharOffset,
+            charOffsets: w.charOffsets,
           });
-          charOffset += w.charDelta;
         });
+        charOffset += Math.max(1, blockLen);
         break;
       }
 
       case 'blockquote': {
         recordAnchor(block.anchor);
+        const beforeQuote = charOffset;
         for (const inner of block.blocks) {
           emitBlock(inner, indent + 1, '│ ');
+        }
+        if (charOffset === beforeQuote) {
+          charOffset += 1;
         }
         break;
       }
@@ -286,9 +332,12 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
       case 'code': {
         recordAnchor(block.anchor);
         for (const codeLine of block.lines) {
+          const isEmptyCodeLine = codeLine.length === 0;
           const wrapped = wrapStyledSpans(
-            [{ text: codeLine || ' ', code: true }],
+            [{ text: isEmptyCodeLine ? ' ' : codeLine, code: true }],
             Math.max(16, availWidth - 2),
+            {},
+            charOffset,
           );
           for (const w of wrapped) {
             lines.push({
@@ -297,7 +346,8 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
               plainText: w.plainText,
               indent: indent + 2,
               prefix,
-              charOffset,
+              charOffset: isEmptyCodeLine ? charOffset : w.lineCharOffset,
+              charOffsets: isEmptyCodeLine ? undefined : w.charOffsets,
             });
           }
           charOffset += codeLine.length + 1;
@@ -388,6 +438,45 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
     anchors,
     images,
   };
+}
+
+export function extractChapterRangeText(
+  layout: ChapterLayout,
+  startOffset: number,
+  endOffset: number,
+): string {
+  if (endOffset <= startOffset) return '';
+  let out = '';
+  let prevGlyphEnd = -1;
+  let pendingParagraphBreak = false;
+
+  for (const line of layout.lines) {
+    if (line.kind === 'blank' || line.kind === 'hr') {
+      if (out.length > 0) {
+        pendingParagraphBreak = true;
+      }
+      continue;
+    }
+    if (line.kind !== 'text' || !line.charOffsets || line.charOffsets.length === 0) {
+      continue;
+    }
+    const glyphs = Array.from(line.plainText);
+    for (let i = 0; i < glyphs.length; i++) {
+      const ch = glyphs[i]!;
+      const off = line.charOffsets[i]!;
+      if (off < startOffset || off >= endOffset) continue;
+      if (pendingParagraphBreak) {
+        out += '\n';
+        pendingParagraphBreak = false;
+      } else if (i === 0 && prevGlyphEnd >= 0 && off > prevGlyphEnd) {
+        out += ' ';
+      }
+      out += ch;
+      prevGlyphEnd = off + ch.length;
+    }
+  }
+
+  return out.trim();
 }
 
 export function findLineIndexForCharOffset(layout: ChapterLayout, targetCharOffset: number): number {
