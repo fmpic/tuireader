@@ -1,11 +1,13 @@
 import type { TocItem } from '../../formats/types.js';
 import { ANSI, drawBoxOverlay, padRightWidth } from '../ansi.js';
+import { ICONS } from '../icons.js';
 import type { KeyEvent } from '../terminal.js';
 
 export interface TocModalState {
   items: TocItem[];
   selectedIndex: number;
   scrollOffset: number;
+  pendingG: boolean;
 }
 
 export function createTocModal(items: TocItem[], currentChapterIndex: number): TocModalState {
@@ -15,6 +17,7 @@ export function createTocModal(items: TocItem[], currentChapterIndex: number): T
     items,
     selectedIndex: initialIdx,
     scrollOffset: Math.max(0, initialIdx - 5),
+    pendingG: false,
   };
 }
 
@@ -23,27 +26,45 @@ export function handleTocModalKey(
   key: KeyEvent,
   listHeight: number,
 ): { action: 'none' } | { action: 'close' } | { action: 'select'; item: TocItem } {
-  if (key.name === 'escape' || key.name === 'q' || key.name === 't') {
+  if (key.name === 'escape' || key.name === 'q' || key.name === 't' || key.name === 'h' || key.name === 'left') {
+    state.pendingG = false;
     return { action: 'close' };
   }
   if (state.items.length === 0) return { action: 'none' };
 
   const visible = Math.max(3, listHeight);
-  if (key.name === 'j' || key.name === 'down') {
-    state.selectedIndex = Math.min(state.items.length - 1, state.selectedIndex + 1);
-  } else if (key.name === 'k' || key.name === 'up') {
-    state.selectedIndex = Math.max(0, state.selectedIndex - 1);
-  } else if (key.name === 'pagedown' || key.name === 'space') {
-    state.selectedIndex = Math.min(state.items.length - 1, state.selectedIndex + visible);
-  } else if (key.name === 'pageup') {
-    state.selectedIndex = Math.max(0, state.selectedIndex - visible);
-  } else if (key.name === 'g') {
-    state.selectedIndex = 0;
-  } else if (key.name === 'G') {
-    state.selectedIndex = state.items.length - 1;
-  } else if (key.name === 'enter') {
-    const item = state.items[state.selectedIndex];
-    if (item) return { action: 'select', item };
+  const halfPage = Math.max(1, Math.floor(visible / 2));
+
+  if (key.name === 'g' && !key.ctrl && !key.meta) {
+    if (state.pendingG) {
+      state.pendingG = false;
+      state.selectedIndex = 0;
+    } else {
+      state.pendingG = true;
+      return { action: 'none' };
+    }
+  } else {
+    state.pendingG = false;
+    if (key.name === 'j' || key.name === 'down') {
+      state.selectedIndex = Math.min(state.items.length - 1, state.selectedIndex + 1);
+    } else if (key.name === 'k' || key.name === 'up') {
+      state.selectedIndex = Math.max(0, state.selectedIndex - 1);
+    } else if (key.ctrl && key.name === 'd') {
+      state.selectedIndex = Math.min(state.items.length - 1, state.selectedIndex + halfPage);
+    } else if (key.ctrl && key.name === 'u') {
+      state.selectedIndex = Math.max(0, state.selectedIndex - halfPage);
+    } else if ((key.ctrl && key.name === 'f') || key.name === 'pagedown' || key.name === 'space') {
+      state.selectedIndex = Math.min(state.items.length - 1, state.selectedIndex + visible);
+    } else if ((key.ctrl && key.name === 'b') || key.name === 'pageup') {
+      state.selectedIndex = Math.max(0, state.selectedIndex - visible);
+    } else if (key.name === 'G' || key.name === 'end') {
+      state.selectedIndex = state.items.length - 1;
+    } else if (key.name === 'home') {
+      state.selectedIndex = 0;
+    } else if (key.name === 'enter' || key.name === 'l' || key.name === 'right') {
+      const item = state.items[state.selectedIndex];
+      if (item) return { action: 'select', item };
+    }
   }
 
   if (state.selectedIndex < state.scrollOffset) {
@@ -75,7 +96,7 @@ export function renderTocModal(
       continue;
     }
     const indent = '  '.repeat(Math.min(4, item.depth));
-    const currentMark = item.chapterIndex === currentChapterIndex ? '● ' : '  ';
+    const currentMark = item.chapterIndex === currentChapterIndex ? `${ICONS.dot} ` : '  ';
     const raw = ` ${currentMark}${indent}${item.label}`;
     const padded = padRightWidth(raw, innerW);
     if (idx === state.selectedIndex) {
@@ -92,8 +113,8 @@ export function renderTocModal(
     cols,
     boxW,
     boxH,
-    `目录 (${state.selectedIndex + 1}/${state.items.length})`,
+    `${ICONS.toc} 目录 (${state.selectedIndex + 1}/${state.items.length})`,
     lines,
-    'j/k 选择 · Enter 跳转 · Esc 关闭',
+    'j/k 移动 · C-d/C-u 半页 · gg/G 首尾 · l/Enter 跳转 · h/q/Esc 关闭',
   );
 }

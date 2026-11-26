@@ -1,5 +1,6 @@
 import type { AppConfig } from '../../storage/config-store.js';
 import { ANSI, drawBoxOverlay, padRightWidth, truncateWidth, visibleWidth } from '../ansi.js';
+import { ICONS } from '../icons.js';
 import type { KeyEvent } from '../terminal.js';
 
 export interface SettingsField {
@@ -54,7 +55,7 @@ export function createSettingsModal(config: AppConfig): SettingsModalState {
       },
     ],
     focusedIndex: 0,
-    statusMessage: 'Tab/↑↓ 切换字段 · Ctrl+T 测试连接 · Ctrl+S 保存',
+    statusMessage: 'C-j/C-k/Tab 切换字段 · C-t 测试连接 · C-s 保存',
     testing: false,
   };
 }
@@ -80,11 +81,22 @@ export function handleSettingsModalKey(
   if (key.ctrl && key.name === 't') {
     return { action: 'test' };
   }
-  if (key.name === 'down' || (key.name === 'tab' && !key.shift) || key.name === 'enter') {
+  if (
+    key.name === 'down' ||
+    (key.name === 'tab' && !key.shift) ||
+    key.name === 'enter' ||
+    (key.ctrl && key.name === 'j') ||
+    (key.ctrl && key.name === 'n')
+  ) {
     state.focusedIndex = (state.focusedIndex + 1) % state.fields.length;
     return { action: 'none' };
   }
-  if (key.name === 'up' || (key.name === 'tab' && key.shift)) {
+  if (
+    key.name === 'up' ||
+    (key.name === 'tab' && key.shift) ||
+    (key.ctrl && key.name === 'k') ||
+    (key.ctrl && key.name === 'p')
+  ) {
     state.focusedIndex = (state.focusedIndex - 1 + state.fields.length) % state.fields.length;
     return { action: 'none' };
   }
@@ -92,12 +104,17 @@ export function handleSettingsModalKey(
   const field = state.fields[state.focusedIndex];
   if (!field) return { action: 'none' };
 
-  if (key.name === 'backspace') {
+  if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
     if (field.value.length > 0) {
       const chars = Array.from(field.value);
       chars.pop();
       field.value = chars.join('');
     }
+    return { action: 'none' };
+  }
+  if (key.ctrl && key.name === 'w') {
+    // Vim insert-mode delete previous word
+    field.value = field.value.replace(/\s*\S+\s*$/, '');
     return { action: 'none' };
   }
   if (key.ctrl && key.name === 'u') {
@@ -112,7 +129,7 @@ export function handleSettingsModalKey(
 }
 
 export function renderSettingsModal(state: SettingsModalState, rows: number, cols: number): string {
-  const boxW = Math.min(74, cols - 4);
+  const boxW = Math.min(76, cols - 4);
   const innerW = boxW - 2;
   const labelW = 16;
   const inputW = Math.max(16, innerW - labelW - 6);
@@ -124,7 +141,7 @@ export function renderSettingsModal(state: SettingsModalState, rows: number, col
     const focused = i === state.focusedIndex;
     const displayVal = f.value
       ? f.secret
-        ? '•'.repeat(f.value.length)
+        ? '*'.repeat(f.value.length)
         : f.value
       : '';
     const rawBoxText = displayVal || f.placeholder;
@@ -135,7 +152,7 @@ export function renderSettingsModal(state: SettingsModalState, rows: number, col
         : ANSI.fgWhite + trimmed + ANSI.reset
       : ANSI.dim + trimmed + (focused ? '▏' : '') + ANSI.reset;
 
-    const cursorMark = focused ? `${ANSI.fgBrightCyan}▸${ANSI.reset}` : ' ';
+    const cursorMark = focused ? `${ANSI.fgBrightCyan}${ICONS.cursor}${ANSI.reset}` : ' ';
     const labelStr = padRightWidth(f.label, labelW);
     const trimmedW = visibleWidth(trimmed);
     lines.push(
@@ -158,8 +175,8 @@ export function renderSettingsModal(state: SettingsModalState, rows: number, col
     cols,
     boxW,
     lines.length + 3,
-    'BookOrbit 同步设置',
+    `${ICONS.settings} BookOrbit 同步设置`,
     lines,
-    'Ctrl+T 测试连接 · Ctrl+S 保存 · Ctrl+U 清空行 · Esc 取消',
+    'C-j/C-k 切行 · C-w 删词 · C-u 清空 · C-t 测试 · C-s 保存 · Esc 取消',
   );
 }

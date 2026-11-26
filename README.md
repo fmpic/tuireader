@@ -40,11 +40,13 @@ node dist/cli.js --sync-config
 node dist/cli.js --no-images ./path/to/book.epub
 ```
 
-## 常用快捷键
+## 常用快捷键（Vim 风格）
 
-- **本地书架**：`j/k` 移动、`Enter` 阅读、`b` BookOrbit 书单、`s` 手动同步、`c` 设置、`/` 搜索、`r` 扫描下载目录、`q` 退出
-- **BookOrbit 书单**：`j/k` 移动、`n/p` 翻页、`/` 搜索、`f` 筛选格式、`o` 切换排序、`Enter/d` 下载或打开、`Esc` 返回书架
-- **正文阅读**：`j/k` 滚行、`Space/PgDn/PgUp` 翻页、`h/l` 或 `[/]` 切换章节、`t` 目录、`i` 全屏看图、`I` 开关内嵌图、`s` 手动同步、`/` 书内搜索、`- / +` 调整版心宽度、`q/Esc` 返回
+> 界面使用 **Nerd Font** 图标，建议在终端中配置任意 Nerd Font 字体（如 JetBrainsMono Nerd Font）。
+
+- **本地书架**：`j/k` 移动、`C-d/C-u` 半页、`C-f/C-b` 整页、`gg/G` 首尾、`l/Enter` 阅读、`b` BookOrbit 书单、`s` 手动同步、`c` 设置、`/` 过滤、`r` 扫描下载目录、`:` 命令模式、`q` 退出
+- **BookOrbit 书单**：`j/k` 移动、`C-d/C-u` 半页、`gg/G` 首尾、`H/L`（或 `[/]`、`C-b/C-f`）翻页、`/` 搜索、`f` 筛选格式、`o` 切换排序、`l/Enter` 打开或下载、`d` 下载、`h/q/Esc` 返回书架
+- **正文阅读**：`j/k`（或 `C-e/C-y`）滚行、`C-d/C-u` 半页、`C-f/C-b/Space` 翻整页、`gg/G` 本章首尾、`h/l` 或 `[/]` 切换章节、`t` 目录、`i` 全屏看图、`I` 开关内嵌图、`s` 手动同步、`/` 书内搜索（`n/N` 切换匹配）、`- / +` 调整版心宽度、`:` 命令模式（`:50%` 跳进度、`:3` 跳第 3 章、`:sync`、`:toc`、`:q`、`:qa`）、`q/Esc/C-o` 返回书架
 
 ## 开发与测试
 

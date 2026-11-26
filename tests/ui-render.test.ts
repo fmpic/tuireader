@@ -140,8 +140,20 @@ describe('TUI views, modals, key parser, and Kitty inline scrolling crop', () =>
     expect(catFrame.textFrame).toContain('BookOrbit 远端书单');
     expect(catFrame.textFrame).toContain('银河帝国');
 
-    const toc = createTocModal([{ label: '第一章', chapterIndex: 0, depth: 0 }], 0);
-    expect(handleTocModalKey(toc, { name: 'enter', ctrl: false, meta: false, shift: false, raw: '\r' }, 10)).toMatchObject({
+    const toc = createTocModal(
+      [
+        { label: '第一章', chapterIndex: 0, depth: 0 },
+        { label: '第二章', chapterIndex: 1, depth: 0 },
+      ],
+      0,
+    );
+    // Test Vim G / gg / l selection in TOC modal
+    handleTocModalKey(toc, { name: 'G', ctrl: false, meta: false, shift: true, raw: 'G' }, 10);
+    expect(toc.selectedIndex).toBe(1);
+    handleTocModalKey(toc, { name: 'g', ctrl: false, meta: false, shift: false, raw: 'g' }, 10);
+    handleTocModalKey(toc, { name: 'g', ctrl: false, meta: false, shift: false, raw: 'g' }, 10);
+    expect(toc.selectedIndex).toBe(0);
+    expect(handleTocModalKey(toc, { name: 'l', ctrl: false, meta: false, shift: false, raw: 'l' }, 10)).toMatchObject({
       action: 'select',
     });
     expect(renderTocModal(toc, 24, 80, 0)).toContain('目录');
@@ -155,10 +167,18 @@ describe('TUI views, modals, key parser, and Kitty inline scrolling crop', () =>
         remote: { document: 'b'.repeat(32), percentage: 0.55, device: 'KOReader', timestamp: 1700000500 },
         remoteIsAhead: true,
         remoteIsNewer: true,
+        selectedOption: 0,
       },
     };
     expect(renderSyncModal(syncState, 24, 80)).toContain('同步进度冲突');
+    // Vim j/k toggles conflict choice, Enter confirms, J jumps directly
     expect(handleSyncModalKey(syncState, { name: 'j', ctrl: false, meta: false, shift: false, raw: 'j' }).action).toBe(
+      'none',
+    );
+    expect(
+      handleSyncModalKey(syncState, { name: 'enter', ctrl: false, meta: false, shift: false, raw: '\r' }).action,
+    ).toBe('push_local');
+    expect(handleSyncModalKey(syncState, { name: 'J', ctrl: false, meta: false, shift: true, raw: 'J' }).action).toBe(
       'jump_remote',
     );
 

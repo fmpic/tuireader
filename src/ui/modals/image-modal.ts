@@ -3,6 +3,7 @@ import { encodeKittyPlace } from '../../graphics/kitty.js';
 import type { KittyImageCache } from '../../graphics/image-cache.js';
 import type { ImageResource } from '../../formats/types.js';
 import { ANSI, moveTo, padRightWidth, padCenterWidth } from '../ansi.js';
+import { ICONS } from '../icons.js';
 import type { KeyEvent } from '../terminal.js';
 
 export interface ChapterImageRef {
@@ -26,11 +27,27 @@ export function handleImageModalKey(
   }
   if (state.images.length <= 1) return { action: 'none' };
 
-  if (key.name === 'l' || key.name === 'right' || key.name === 'n' || key.name === 'space') {
+  if (
+    key.name === 'l' ||
+    key.name === 'j' ||
+    key.name === 'right' ||
+    key.name === 'down' ||
+    key.name === 'n' ||
+    key.name === 'space' ||
+    (key.ctrl && key.name === 'f')
+  ) {
     state.currentIndex = (state.currentIndex + 1) % state.images.length;
     return { action: 'changed' };
   }
-  if (key.name === 'h' || key.name === 'left' || key.name === 'p') {
+  if (
+    key.name === 'h' ||
+    key.name === 'k' ||
+    key.name === 'left' ||
+    key.name === 'up' ||
+    key.name === 'N' ||
+    key.name === 'p' ||
+    (key.ctrl && key.name === 'b')
+  ) {
     state.currentIndex = (state.currentIndex - 1 + state.images.length) % state.images.length;
     return { action: 'changed' };
   }
@@ -48,12 +65,12 @@ export async function renderImageModal(
 ): Promise<{ textFrame: string; kittySequences: string }> {
   const ref = state.images[state.currentIndex];
   const headerText = ref
-    ? ` 图片预览 (${state.currentIndex + 1}/${state.images.length}) — ${ref.alt || ref.imageId}`
-    : ' 图片预览';
+    ? ` ${ICONS.image} 图片预览 (${state.currentIndex + 1}/${state.images.length}) — ${ref.alt || ref.imageId}`
+    : ` ${ICONS.image} 图片预览`;
   const footerText =
     state.images.length > 1
-      ? ' h/l 切换图片 · Esc / i 关闭全屏预览 '
-      : ' Esc / i 关闭全屏预览 ';
+      ? ' h/l 或 j/k 切换图片 · q / Esc / i 关闭全屏预览 '
+      : ' q / Esc / i 关闭全屏预览 ';
 
   const lines: string[] = [];
   lines.push(ANSI.bgHeader + ANSI.bold + ANSI.fgBrightCyan + padRightWidth(headerText, cols) + ANSI.reset);

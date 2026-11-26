@@ -27,6 +27,7 @@ import {
   pushProgressToBookOrbit,
 } from '../sync/sync-engine.js';
 import { formatPercent } from './ansi.js';
+import { ICONS } from './icons.js';
 import { renderHelpModal } from './modals/help-modal.js';
 import {
   handleImageModalKey,
@@ -108,6 +109,11 @@ export class TuiReaderApp {
   private catalogState: CatalogViewState;
   private readerState: ReaderViewState | null = null;
 
+  // Vim command-line mode (`:`) and multi-key chord buffer (`gg`)
+  private commandLine: string | null = null;
+  private pendingKey = '';
+  private pendingKeyTimer: ReturnType<typeof setTimeout> | null = null;
+
   private toast = '';
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private renderInFlight = false;
@@ -161,7 +167,6 @@ export class TuiReaderApp {
 
     this.scheduleRender();
 
-    // Keep process alive until shutdown() resolves
     await new Promise<void>((resolve) => {
       const check = setInterval(() => {
         if (!this.running) {
@@ -176,6 +181,7 @@ export class TuiReaderApp {
     if (!this.running) return;
     this.running = false;
     if (this.toastTimer) clearTimeout(this.toastTimer);
+    if (this.pendingKeyTimer) clearTimeout(this.pendingKeyTimer);
     this.saveCurrentReaderProgress();
     if (this.readerState) {
       this.readerState.book.close();
@@ -183,6 +189,24 @@ export class TuiReaderApp {
     }
     this.imageCache.clear();
     this.terminal.stop();
+  }
+
+  private clearPendingKey(): void {
+    this.pendingKey = '';
+    if (this.pendingKeyTimer) {
+      clearTimeout(this.pendingKeyTimer);
+      this.pendingKeyTimer = null;
+    }
+  }
+
+  private setPendingKey(k: string): void {
+    this.clearPendingKey();
+    this.pendingKey = k;
+    this.pendingKeyTimer = setTimeout(() => {
+      this.pendingKey = '';
+      this.pendingKeyTimer = null;
+      this.scheduleRender();
+    }, 800);
   }
 
   private showToast(msg: string, durationMs = 3500): void {
@@ -237,7 +261,6 @@ export class TuiReaderApp {
     const { rows, cols } = this.terminal.getSize();
     const cfg = this.configStore.get();
 
-    // Fullscreen image modal replaces the whole screen cleanly
     if (this.modal?.kind === 'image' && this.readerState) {
       const frame = await renderImageModal(
         this.modal.state,
@@ -264,6 +287,8 @@ export class TuiReaderApp {
         this.imageCache,
         this.kitty,
         suppressKitty,
+        this.commandLine,
+        this.pendingKey,
       );
     } else if (this.activeView === 'catalog') {
       baseFrame = await renderCatalogView(
@@ -276,6 +301,8 @@ export class TuiReaderApp {
         this.kitty,
         cfg.reader.showImages,
         suppressKitty,
+        this.commandLine,
+        this.pendingKey,
       );
     } else {
       baseFrame = await renderLibraryView(
@@ -288,6 +315,8 @@ export class TuiReaderApp {
         this.kitty,
         cfg.reader.showImages,
         suppressKitty,
+        this.commandLine,
+        this.pendingKey,
       );
     }
 
@@ -328,14 +357,36 @@ export class TuiReaderApp {
     }
 
     if (this.modal) {
+      this.clearPendingKey();
       await this.handleModalKey(key);
       return;
     }
 
-    if (key.name === '?') {
-      this.modal = { kind: 'help' };
-      this.scheduleRender();
+    // Vim `:` Ex command-line mode
+    if (this.commandLine !== null) {
+      await this.handleCommandLineKey(key);
       return;
+    }
+
+    // Ignore `?` and `:` while in search input modes
+    const inSearch =
+      (this.activeView === 'library' && this.libraryState.searchMode) ||
+      (this.activeView === 'catalog' && this.catalogState.searchMode) ||
+      (this.activeView === 'reader' && Boolean(this.readerState?.searchMode));
+
+    if (!inSearch) {
+      if (key.name === '?') {
+        this.clearPendingKey();
+        this.modal = { kind: 'help' };
+        this.scheduleRender();
+        return;
+      }
+      if (key.name === ':') {
+        this.clearPendingKey();
+        this.commandLine = '';
+        this.scheduleRender();
+        return;
+      }
     }
 
     if (this.activeView === 'library') {
@@ -345,6 +396,130 @@ export class TuiReaderApp {
     } else if (this.activeView === 'reader') {
       await this.handleReaderKey(key);
     }
+  }
+
+  private async handleCommandLineKey(key: KeyEvent): Promise<void> {
+    if (key.name === 'escape') {
+      this.commandLine = null;
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
+      if (!this.commandLine) {
+        this.commandLine = null;
+      } else {
+        const chars = Array.from(this.commandLine);
+        chars.pop();
+        this.commandLine = chars.join('');
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.ctrl && key.name === 'u') {
+      this.commandLine = '';
+      this.scheduleRender();
+      return;
+    }
+    if (key.ctrl && key.name === 'w') {
+      this.commandLine = (this.commandLine ?? '').replace(/\s*\S+\s*$/, '');
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === 'enter') {
+      const cmd = (this.commandLine ?? '').trim();
+      this.commandLine = null;
+      await this.executeExCommand(cmd);
+      this.scheduleRender();
+      return;
+    }
+    if (!key.ctrl && !key.meta && key.char) {
+      this.commandLine = (this.commandLine ?? '') + key.char;
+      this.scheduleRender();
+    }
+  }
+
+  private async executeExCommand(raw: string): Promise<void> {
+    if (!raw) return;
+    const cmd = raw.toLowerCase();
+
+    if (cmd === 'qa' || cmd === 'qa!' || cmd === 'q!' || cmd === 'wq!') {
+      this.shutdown();
+      return;
+    }
+    if (cmd === 'q' || cmd === 'quit' || cmd === 'bd') {
+      if (this.activeView === 'reader') {
+        this.closeReaderToLibrary();
+      } else if (this.activeView === 'catalog') {
+        this.returnToLibrary();
+      } else {
+        this.shutdown();
+      }
+      return;
+    }
+    if (cmd === 'help' || cmd === 'h') {
+      this.modal = { kind: 'help' };
+      return;
+    }
+    if (cmd === 'set' || cmd === 'config' || cmd === 'settings') {
+      this.modal = { kind: 'settings', state: createSettingsModal(this.configStore.get()) };
+      return;
+    }
+    if (cmd === 'bo' || cmd === 'bookorbit' || cmd === 'catalog') {
+      if (this.activeView === 'reader') this.closeReaderToLibrary();
+      await this.switchToCatalog();
+      return;
+    }
+    if (cmd === 'lib' || cmd === 'library' || cmd === 'shelf') {
+      if (this.activeView === 'reader') this.closeReaderToLibrary();
+      else this.returnToLibrary();
+      return;
+    }
+    if (cmd === 'sync' || cmd === 'w') {
+      if (this.activeView === 'reader' && this.readerState) {
+        this.saveCurrentReaderProgress();
+        const rec = this.stateStore.getByHash(this.readerState.book.partialMd5);
+        if (rec) await this.triggerManualSync(rec, true);
+      } else if (this.activeView === 'library') {
+        const book = getSelectedLocalBook(this.libraryState);
+        if (book) await this.triggerManualSync(book, false);
+        else this.showToast('请先选择一本书');
+      }
+      return;
+    }
+    if (cmd === 'toc' && this.activeView === 'reader' && this.readerState) {
+      this.modal = {
+        kind: 'toc',
+        state: createTocModal(this.readerState.book.toc, this.readerState.chapterIndex),
+      };
+      return;
+    }
+
+    // Reader percentage jump (`:50%`) or chapter jump (`:3`)
+    if (this.activeView === 'reader' && this.readerState) {
+      const pctMatch = cmd.match(/^(\d+(?:\.\d+)?)%$/);
+      if (pctMatch?.[1]) {
+        const pct = Math.max(0, Math.min(100, Number.parseFloat(pctMatch[1]))) / 100;
+        const { rows, cols } = this.terminal.getSize();
+        await jumpToPercentage(this.readerState, pct, rows, cols, this.imageCache, this.kitty);
+        this.saveCurrentReaderProgress();
+        this.showToast(`已跳转到 ${formatPercent(pct)}`);
+        return;
+      }
+      const chMatch = cmd.match(/^(\d+)$/);
+      if (chMatch?.[1]) {
+        const targetCh = Number.parseInt(chMatch[1], 10) - 1;
+        if (targetCh >= 0 && targetCh < this.readerState.book.chapters.length) {
+          await this.goToChapter(targetCh, 0);
+          this.saveCurrentReaderProgress();
+          this.showToast(`已跳转到第 ${targetCh + 1} 章`);
+          return;
+        }
+        this.showToast(`章节号超出范围 (1..${this.readerState.book.chapters.length})`);
+        return;
+      }
+    }
+
+    this.showToast(`未知命令: :${raw}`);
   }
 
   private async handleModalKey(key: KeyEvent): Promise<void> {
@@ -404,6 +579,8 @@ export class TuiReaderApp {
         await this.applyRemoteJump(m.targetBook, res.remote, m.inReader);
       } else if (res.action === 'push_local') {
         await this.executeManualPush(m.targetBook, m.inReader);
+      } else {
+        this.scheduleRender();
       }
       return;
     }
@@ -432,10 +609,13 @@ export class TuiReaderApp {
         applyLibraryFilter(st);
       } else if (key.name === 'enter') {
         st.searchMode = false;
-      } else if (key.name === 'backspace') {
+      } else if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
         const chars = Array.from(st.searchQuery);
         chars.pop();
         st.searchQuery = chars.join('');
+        applyLibraryFilter(st);
+      } else if (key.ctrl && key.name === 'u') {
+        st.searchQuery = '';
         applyLibraryFilter(st);
       } else if (!key.ctrl && !key.meta && key.char) {
         st.searchQuery += key.char;
@@ -445,6 +625,24 @@ export class TuiReaderApp {
       this.scheduleRender();
       return;
     }
+
+    const { rows } = this.terminal.getSize();
+    const bodyRows = Math.max(4, rows - 3);
+    const halfPage = Math.max(1, Math.floor(bodyRows / 2));
+
+    // Handle Vim `gg` chord
+    if (key.name === 'g' && !key.ctrl && !key.meta) {
+      if (this.pendingKey === 'g') {
+        this.clearPendingKey();
+        st.selectedIndex = 0;
+        void this.preloadSelectedLocalCover();
+      } else {
+        this.setPendingKey('g');
+      }
+      this.scheduleRender();
+      return;
+    }
+    this.clearPendingKey();
 
     if (key.name === 'q') {
       this.shutdown();
@@ -466,6 +664,52 @@ export class TuiReaderApp {
       this.scheduleRender();
       return;
     }
+    if (key.ctrl && key.name === 'd') {
+      if (st.filteredBooks.length > 0) {
+        st.selectedIndex = Math.min(st.filteredBooks.length - 1, st.selectedIndex + halfPage);
+        void this.preloadSelectedLocalCover();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.ctrl && key.name === 'u') {
+      if (st.filteredBooks.length > 0) {
+        st.selectedIndex = Math.max(0, st.selectedIndex - halfPage);
+        void this.preloadSelectedLocalCover();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if ((key.ctrl && key.name === 'f') || key.name === 'pagedown') {
+      if (st.filteredBooks.length > 0) {
+        st.selectedIndex = Math.min(st.filteredBooks.length - 1, st.selectedIndex + bodyRows);
+        void this.preloadSelectedLocalCover();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if ((key.ctrl && key.name === 'b') || key.name === 'pageup') {
+      if (st.filteredBooks.length > 0) {
+        st.selectedIndex = Math.max(0, st.selectedIndex - bodyRows);
+        void this.preloadSelectedLocalCover();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === 'G' || key.name === 'end') {
+      if (st.filteredBooks.length > 0) {
+        st.selectedIndex = st.filteredBooks.length - 1;
+        void this.preloadSelectedLocalCover();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === 'home') {
+      st.selectedIndex = 0;
+      void this.preloadSelectedLocalCover();
+      this.scheduleRender();
+      return;
+    }
     if (key.name === '/') {
       st.searchMode = true;
       this.scheduleRender();
@@ -481,9 +725,9 @@ export class TuiReaderApp {
       return;
     }
     if (key.name === 'r') {
-      this.showToast('正在扫描本地书籍目录…');
+      this.showToast(`${ICONS.sync} 正在扫描本地书籍目录…`);
       await this.scanDownloadDirectory();
-      this.showToast(`扫描完成，共 ${this.libraryState.books.length} 本书籍`);
+      this.showToast(`${ICONS.check} 扫描完成，共 ${this.libraryState.books.length} 本书籍`);
       return;
     }
     if (key.name === 's') {
@@ -495,7 +739,7 @@ export class TuiReaderApp {
       await this.triggerManualSync(book, false);
       return;
     }
-    if (key.name === 'enter') {
+    if (key.name === 'enter' || key.name === 'l' || key.name === 'right') {
       const book = getSelectedLocalBook(st);
       if (!book) return;
       await this.openBookFile(book.filePath);
@@ -507,13 +751,13 @@ export class TuiReaderApp {
 
     if (st.formatPicker) {
       const fp = st.formatPicker;
-      if (key.name === 'escape' || key.name === 'q') {
+      if (key.name === 'escape' || key.name === 'q' || key.name === 'h' || key.name === 'left') {
         st.formatPicker = null;
       } else if (key.name === 'j' || key.name === 'down') {
         fp.selectedIdx = Math.min(fp.files.length - 1, fp.selectedIdx + 1);
       } else if (key.name === 'k' || key.name === 'up') {
         fp.selectedIdx = Math.max(0, fp.selectedIdx - 1);
-      } else if (key.name === 'enter') {
+      } else if (key.name === 'enter' || key.name === 'l' || key.name === 'right') {
         const chosen = fp.files[fp.selectedIdx];
         const book = fp.book;
         st.formatPicker = null;
@@ -535,10 +779,12 @@ export class TuiReaderApp {
         st.searchMode = false;
         st.page = 1;
         void this.loadCatalogPage();
-      } else if (key.name === 'backspace') {
+      } else if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
         const chars = Array.from(st.searchQuery);
         chars.pop();
         st.searchQuery = chars.join('');
+      } else if (key.ctrl && key.name === 'u') {
+        st.searchQuery = '';
       } else if (!key.ctrl && !key.meta && key.char) {
         st.searchQuery += key.char;
       }
@@ -546,15 +792,33 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'escape' || key.name === 'b') {
-      this.activeView = 'library';
-      this.refreshLibraryList();
-      void this.preloadSelectedLocalCover();
+    const { rows } = this.terminal.getSize();
+    const bodyRows = Math.max(4, rows - 3);
+    const halfPage = Math.max(1, Math.floor(bodyRows / 2));
+
+    // Handle Vim `gg` chord
+    if (key.name === 'g' && !key.ctrl && !key.meta) {
+      if (this.pendingKey === 'g') {
+        this.clearPendingKey();
+        st.selectedIndex = 0;
+        void this.loadSelectedCatalogDetail();
+      } else {
+        this.setPendingKey('g');
+      }
       this.scheduleRender();
       return;
     }
-    if (key.name === 'q') {
-      this.shutdown();
+    this.clearPendingKey();
+
+    if (
+      key.name === 'escape' ||
+      key.name === 'q' ||
+      key.name === 'h' ||
+      key.name === 'left' ||
+      key.name === 'b' ||
+      (key.ctrl && key.name === 'o')
+    ) {
+      this.returnToLibrary();
       return;
     }
     if (key.name === 'c') {
@@ -583,7 +847,43 @@ export class TuiReaderApp {
       this.scheduleRender();
       return;
     }
-    if (key.name === 'n' || key.name === 'right' || key.name === 'pagedown') {
+    if (key.ctrl && key.name === 'd') {
+      if (st.items.length > 0) {
+        st.selectedIndex = Math.min(st.items.length - 1, st.selectedIndex + halfPage);
+        void this.loadSelectedCatalogDetail();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.ctrl && key.name === 'u') {
+      if (st.items.length > 0) {
+        st.selectedIndex = Math.max(0, st.selectedIndex - halfPage);
+        void this.loadSelectedCatalogDetail();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === 'G' || key.name === 'end') {
+      if (st.items.length > 0) {
+        st.selectedIndex = st.items.length - 1;
+        void this.loadSelectedCatalogDetail();
+      }
+      this.scheduleRender();
+      return;
+    }
+    if (key.name === 'home') {
+      st.selectedIndex = 0;
+      void this.loadSelectedCatalogDetail();
+      this.scheduleRender();
+      return;
+    }
+    if (
+      key.name === 'L' ||
+      key.name === ']' ||
+      key.name === 'n' ||
+      key.name === 'pagedown' ||
+      (key.ctrl && key.name === 'f')
+    ) {
       if (st.hasNext && !st.loading) {
         st.page += 1;
         st.selectedIndex = 0;
@@ -592,7 +892,13 @@ export class TuiReaderApp {
       }
       return;
     }
-    if (key.name === 'p' || key.name === 'left' || key.name === 'pageup') {
+    if (
+      key.name === 'H' ||
+      key.name === '[' ||
+      key.name === 'p' ||
+      key.name === 'pageup' ||
+      (key.ctrl && key.name === 'b')
+    ) {
       if (st.hasPrevious && !st.loading && st.page > 1) {
         st.page -= 1;
         st.selectedIndex = 0;
@@ -621,7 +927,7 @@ export class TuiReaderApp {
       void this.loadCatalogPage();
       return;
     }
-    if (key.name === 'enter' || key.name === 'd') {
+    if (key.name === 'enter' || key.name === 'l' || key.name === 'right' || key.name === 'd') {
       if (st.downloading) {
         this.showToast('当前已有下载任务进行中');
         return;
@@ -629,8 +935,7 @@ export class TuiReaderApp {
       const item = getSelectedCatalogBook(st);
       if (!item) return;
 
-      // On Enter, if already downloaded locally, open directly
-      if (key.name === 'enter') {
+      if (key.name !== 'd') {
         const local = this.stateStore.getByBookOrbitId(item.id);
         if (local && fs.existsSync(local.filePath)) {
           await this.openBookFile(local.filePath);
@@ -646,7 +951,7 @@ export class TuiReaderApp {
 
       let detail = st.detailCache.get(item.id);
       if (!detail) {
-        this.showToast('正在获取书籍文件列表…');
+        this.showToast(`${ICONS.sync} 正在获取书籍文件列表…`);
         try {
           detail = await client.getBookDetail(item.id);
           st.detailCache.set(item.id, detail);
@@ -675,6 +980,8 @@ export class TuiReaderApp {
     if (!st) return;
     const { rows, cols } = this.terminal.getSize();
     const viewportRows = Math.max(4, rows - 2);
+    const halfPage = Math.max(1, Math.floor(viewportRows / 2));
+    const fullPage = Math.max(1, viewportRows - 2);
 
     if (st.searchMode) {
       if (key.name === 'escape') {
@@ -688,10 +995,12 @@ export class TuiReaderApp {
         } else {
           this.showToast(`未找到 "${st.searchQuery}"`);
         }
-      } else if (key.name === 'backspace') {
+      } else if (key.name === 'backspace' || (key.ctrl && key.name === 'h')) {
         const chars = Array.from(st.searchQuery);
         chars.pop();
         st.searchQuery = chars.join('');
+      } else if (key.ctrl && key.name === 'u') {
+        st.searchQuery = '';
       } else if (!key.ctrl && !key.meta && key.char) {
         st.searchQuery += key.char;
       }
@@ -699,23 +1008,29 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'q' || key.name === 'escape') {
-      this.saveCurrentReaderProgress();
-      st.book.close();
-      this.readerState = null;
-      this.terminal.freeKittyMemory();
-      this.imageCache.invalidateTerminalState();
-      this.activeView = 'library';
-      this.refreshLibraryList();
-      void this.preloadSelectedLocalCover();
-      this.scheduleRender();
-      return;
-    }
-
     const layout = await ensureChapterLayout(st, rows, cols, this.imageCache, this.kitty);
     const maxScroll = Math.max(0, layout.lines.length - viewportRows);
 
-    if (key.name === 'j' || key.name === 'down') {
+    // Handle Vim `gg` chord -> jump to top of chapter
+    if (key.name === 'g' && !key.ctrl && !key.meta) {
+      if (this.pendingKey === 'g') {
+        this.clearPendingKey();
+        st.scrollTop = 0;
+        this.saveCurrentReaderProgress();
+      } else {
+        this.setPendingKey('g');
+      }
+      this.scheduleRender();
+      return;
+    }
+    this.clearPendingKey();
+
+    if (key.name === 'q' || key.name === 'escape' || (key.ctrl && key.name === 'o')) {
+      this.closeReaderToLibrary();
+      return;
+    }
+
+    if (key.name === 'j' || key.name === 'down' || (key.ctrl && key.name === 'e')) {
       if (st.scrollTop < maxScroll) {
         st.scrollTop += 1;
       } else if (st.chapterIndex < st.book.chapters.length - 1) {
@@ -726,7 +1041,7 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'k' || key.name === 'up') {
+    if (key.name === 'k' || key.name === 'up' || (key.ctrl && key.name === 'y')) {
       if (st.scrollTop > 0) {
         st.scrollTop -= 1;
       } else if (st.chapterIndex > 0) {
@@ -737,10 +1052,9 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'space' || key.name === 'pagedown' || key.name === 'f') {
-      const step = Math.max(1, viewportRows - 2);
+    if (key.ctrl && key.name === 'd') {
       if (st.scrollTop < maxScroll) {
-        st.scrollTop = Math.min(maxScroll, st.scrollTop + step);
+        st.scrollTop = Math.min(maxScroll, st.scrollTop + halfPage);
       } else if (st.chapterIndex < st.book.chapters.length - 1) {
         await this.goToChapter(st.chapterIndex + 1, 0);
       }
@@ -749,10 +1063,31 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'b' || key.name === 'pageup') {
-      const step = Math.max(1, viewportRows - 2);
+    if (key.ctrl && key.name === 'u') {
       if (st.scrollTop > 0) {
-        st.scrollTop = Math.max(0, st.scrollTop - step);
+        st.scrollTop = Math.max(0, st.scrollTop - halfPage);
+      } else if (st.chapterIndex > 0) {
+        await this.goToChapter(st.chapterIndex - 1, -1);
+      }
+      this.saveCurrentReaderProgress();
+      this.scheduleRender();
+      return;
+    }
+
+    if ((key.ctrl && key.name === 'f') || key.name === 'space' || key.name === 'pagedown') {
+      if (st.scrollTop < maxScroll) {
+        st.scrollTop = Math.min(maxScroll, st.scrollTop + fullPage);
+      } else if (st.chapterIndex < st.book.chapters.length - 1) {
+        await this.goToChapter(st.chapterIndex + 1, 0);
+      }
+      this.saveCurrentReaderProgress();
+      this.scheduleRender();
+      return;
+    }
+
+    if ((key.ctrl && key.name === 'b') || key.name === 'pageup') {
+      if (st.scrollTop > 0) {
+        st.scrollTop = Math.max(0, st.scrollTop - fullPage);
       } else if (st.chapterIndex > 0) {
         await this.goToChapter(st.chapterIndex - 1, -1);
       }
@@ -783,14 +1118,14 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'g') {
+    if (key.name === 'home') {
       st.scrollTop = 0;
       this.saveCurrentReaderProgress();
       this.scheduleRender();
       return;
     }
 
-    if (key.name === 'G') {
+    if (key.name === 'G' || key.name === 'end') {
       st.scrollTop = maxScroll;
       this.saveCurrentReaderProgress();
       this.scheduleRender();
@@ -828,7 +1163,7 @@ export class TuiReaderApp {
         c.reader.showImages = st.showImages;
         return c;
       });
-      this.showToast(st.showImages ? '已开启正文内嵌图片渲染' : '已关闭正文内嵌图片渲染');
+      this.showToast(st.showImages ? `${ICONS.image} 已开启正文内嵌图片渲染` : `${ICONS.image} 已关闭正文内嵌图片渲染`);
       return;
     }
 
@@ -881,6 +1216,24 @@ export class TuiReaderApp {
     }
   }
 
+  private returnToLibrary(): void {
+    this.activeView = 'library';
+    this.refreshLibraryList();
+    void this.preloadSelectedLocalCover();
+    this.scheduleRender();
+  }
+
+  private closeReaderToLibrary(): void {
+    if (this.readerState) {
+      this.saveCurrentReaderProgress();
+      this.readerState.book.close();
+      this.readerState = null;
+    }
+    this.terminal.freeKittyMemory();
+    this.imageCache.invalidateTerminalState();
+    this.returnToLibrary();
+  }
+
   private async goToChapter(targetIdx: number, scrollTarget: number): Promise<void> {
     const st = this.readerState;
     if (!st) return;
@@ -913,16 +1266,16 @@ export class TuiReaderApp {
   private async openBookFile(filePath: string): Promise<void> {
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved)) {
-      this.showToast(`文件不存在: ${resolved}`);
+      this.showToast(`${ICONS.cross} 文件不存在: ${resolved}`);
       return;
     }
 
-    this.showToast(`正在打开 ${path.basename(resolved)}…`);
+    this.showToast(`${ICONS.library} 正在打开 ${path.basename(resolved)}…`);
     let book: ParsedBook;
     try {
       book = await loadBook(resolved);
     } catch (err) {
-      this.showToast(`打开失败: ${err instanceof Error ? err.message : String(err)}`);
+      this.showToast(`${ICONS.cross} 打开失败: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
 
@@ -1052,7 +1405,6 @@ export class TuiReaderApp {
       return;
     }
 
-    // First check cached BookOrbit cover if book came from BookOrbit
     if (book.bookorbitBookId) {
       const cachedCover = path.join(getCoverCacheDir(), `${book.bookorbitBookId}.img`);
       if (fs.existsSync(cachedCover)) {
@@ -1221,10 +1573,10 @@ export class TuiReaderApp {
 
       this.catalogState.downloading = null;
       this.refreshLibraryList();
-      this.showToast(`下载完成: ${detail.title}（按 Enter 立即阅读）`, 5000);
+      this.showToast(`${ICONS.check} 下载完成: ${detail.title}（按 l / Enter 立即阅读）`, 5000);
     } catch (err) {
       this.catalogState.downloading = null;
-      this.showToast(err instanceof Error ? err.message : '下载失败', 5000);
+      this.showToast(`${ICONS.cross} ${err instanceof Error ? err.message : '下载失败'}`, 5000);
     }
   }
 
@@ -1236,7 +1588,6 @@ export class TuiReaderApp {
       return;
     }
 
-    // Recompute hash if file exists to ensure accuracy
     let partialMd5 = book.partialMd5;
     if (fs.existsSync(book.filePath)) {
       try {
@@ -1287,7 +1638,6 @@ export class TuiReaderApp {
       return;
     }
 
-    // Conflict: let user decide Jump vs Push
     syncModal.phase = {
       kind: 'conflict',
       bookTitle: book.title,
@@ -1296,6 +1646,7 @@ export class TuiReaderApp {
       remote: result.remote,
       remoteIsAhead: result.remoteIsAhead,
       remoteIsNewer: result.remoteIsNewer,
+      selectedOption: result.remoteIsAhead ? 0 : 1,
     };
     this.scheduleRender();
   }
@@ -1319,7 +1670,6 @@ export class TuiReaderApp {
       );
       this.saveCurrentReaderProgress();
     } else {
-      // Update stored local progress so next open lands at the remote position
       this.stateStore.updateProgress(book.partialMd5, {
         chapterIndex: preferredChapter ?? book.progress.chapterIndex,
         charOffset: 0,
@@ -1330,7 +1680,7 @@ export class TuiReaderApp {
     this.stateStore.markSynced(book.partialMd5, remote.percentage);
     this.refreshLibraryList();
     this.modal = null;
-    this.showToast(`已跳转到 BookOrbit 远端进度 ${formatPercent(remote.percentage)}`);
+    this.showToast(`${ICONS.check} 已跳转到 BookOrbit 远端进度 ${formatPercent(remote.percentage)}`);
   }
 
   private async executeManualPush(book: LocalBookRecord, inReader: boolean): Promise<void> {
@@ -1379,7 +1729,7 @@ export class TuiReaderApp {
     const normalized = normalizeServerUrl(fieldMap.serverUrl || '');
     if (!normalized) {
       state.statusOk = false;
-      state.statusMessage = '服务器地址格式无效，请输入 http:// 或 https:// 地址';
+      state.statusMessage = `${ICONS.cross} 服务器地址格式无效，请输入 http:// 或 https:// 地址`;
       this.scheduleRender();
       return;
     }
@@ -1390,14 +1740,14 @@ export class TuiReaderApp {
       : currentCfg.bookorbit.passwordMd5;
     if (!fieldMap.username || !passwordMd5) {
       state.statusOk = false;
-      state.statusMessage = '请输入 KOReader 用户名与密码';
+      state.statusMessage = `${ICONS.warning} 请输入 KOReader 用户名与密码`;
       this.scheduleRender();
       return;
     }
 
     state.testing = true;
     state.statusOk = undefined;
-    state.statusMessage = `正在连接 ${normalized} …`;
+    state.statusMessage = `${ICONS.sync} 正在连接 ${normalized} …`;
     this.scheduleRender();
 
     try {
@@ -1410,10 +1760,10 @@ export class TuiReaderApp {
       });
       const auth = await client.testAuth();
       state.statusOk = true;
-      state.statusMessage = `连接成功！已认证用户: ${auth.username}`;
+      state.statusMessage = `${ICONS.check} 连接成功！已认证用户: ${auth.username}`;
     } catch (err) {
       state.statusOk = false;
-      state.statusMessage = err instanceof Error ? err.message : '连接失败';
+      state.statusMessage = `${ICONS.cross} ${err instanceof Error ? err.message : '连接失败'}`;
     } finally {
       state.testing = false;
       this.scheduleRender();
@@ -1428,7 +1778,7 @@ export class TuiReaderApp {
 
     if (fieldMap.serverUrl && !normalizeServerUrl(fieldMap.serverUrl)) {
       state.statusOk = false;
-      state.statusMessage = '服务器地址格式无效，无法保存';
+      state.statusMessage = `${ICONS.cross} 服务器地址格式无效，无法保存`;
       this.scheduleRender();
       return;
     }
@@ -1449,7 +1799,7 @@ export class TuiReaderApp {
     });
 
     this.modal = null;
-    this.showToast('BookOrbit 设置已保存');
+    this.showToast(`${ICONS.check} BookOrbit 设置已保存`);
     if (this.activeView === 'catalog') {
       void this.loadCatalogPage();
     }

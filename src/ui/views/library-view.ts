@@ -13,7 +13,9 @@ import {
   padRightWidth,
   renderProgressBar,
   truncateWidth,
+  visibleWidth,
 } from '../ansi.js';
+import { ICONS } from '../icons.js';
 
 export interface LibraryViewState {
   books: LocalBookRecord[];
@@ -67,11 +69,15 @@ export async function renderLibraryView(
   kitty: KittyCapabilities,
   showImages: boolean,
   suppressKitty: boolean,
+  commandLine?: string | null,
+  pendingCmd = '',
 ): Promise<{ textFrame: string; kittySequences: string }> {
   const out: string[] = [];
-  const headerLeft = ' 📚 TUIReader — 本地书架';
-  const headerRight = bookorbitConfigured ? 'BookOrbit: 已配置 ' : 'BookOrbit: 未配置 ([c]设置) ';
-  const gap = Math.max(1, cols - headerLeft.length - headerRight.length - 4);
+  const headerLeft = ` ${ICONS.library} TUIReader — 本地书架`;
+  const headerRight = bookorbitConfigured
+    ? `${ICONS.cloud} BookOrbit: 已配置 `
+    : `${ICONS.settings} BookOrbit: 未配置 ([c]设置) `;
+  const gap = Math.max(1, cols - visibleWidth(headerLeft) - visibleWidth(headerRight));
   out.push(
     moveTo(1, 1) +
       ANSI.bgHeader +
@@ -84,11 +90,11 @@ export async function renderLibraryView(
   // Sub-header / Search bar
   if (state.searchMode || state.searchQuery) {
     const prompt = state.searchMode
-      ? ` 搜索本地书架: ${state.searchQuery}▏ (Enter 确认 / Esc 清除)`
-      : ` 过滤: "${state.searchQuery}" (${state.filteredBooks.length}/${state.books.length}) — 按 / 修改`;
+      ? ` ${ICONS.search} /${state.searchQuery}▏ (Enter 确认 · Esc 清除)`
+      : ` ${ICONS.search} 过滤: "${state.searchQuery}" (${state.filteredBooks.length}/${state.books.length}) — 按 / 修改`;
     out.push(moveTo(2, 1) + ANSI.bgDark + ANSI.fgBrightYellow + padRightWidth(prompt, cols) + ANSI.reset);
   } else {
-    const info = ` 共 ${state.books.length} 本本地电子书  │  [Enter]阅读  [b]BookOrbit书单  [s]同步进度  [c]设置  [?]帮助`;
+    const info = ` 共 ${state.books.length} 本本地电子书  │  [l/Enter]阅读  [b]BookOrbit  [s]同步  [c]设置  [:]命令  [?]帮助`;
     out.push(moveTo(2, 1) + ANSI.dim + padRightWidth(info, cols) + ANSI.reset);
   }
 
@@ -154,22 +160,22 @@ export async function renderLibraryView(
       const authorText = selectedBook.authors.length > 0 ? selectedBook.authors.join(', ') : '未知作者';
       detailLines.push(ANSI.fgCyan + truncateWidth(authorText, detailW - 2) + ANSI.reset);
       detailLines.push('');
-      detailLines.push(`${ANSI.dim}格式:${ANSI.reset} ${selectedBook.format.toUpperCase()}`);
+      detailLines.push(`${ANSI.dim}${ICONS.file} 格式:${ANSI.reset} ${selectedBook.format.toUpperCase()}`);
       detailLines.push(
-        `${ANSI.dim}进度:${ANSI.reset} ${formatPercent(selectedBook.progress.percentage)} ${renderProgressBar(selectedBook.progress.percentage, Math.max(8, detailW - 18))}`,
+        `${ANSI.dim}${ICONS.bookmark} 进度:${ANSI.reset} ${formatPercent(selectedBook.progress.percentage)} ${renderProgressBar(selectedBook.progress.percentage, Math.max(8, detailW - 20))}`,
       );
       if (selectedBook.readStatus) {
-        detailLines.push(`${ANSI.dim}状态:${ANSI.reset} ${formatReadStatus(selectedBook.readStatus)}`);
+        detailLines.push(`${ANSI.dim}${ICONS.dot} 状态:${ANSI.reset} ${formatReadStatus(selectedBook.readStatus)}`);
       }
       detailLines.push(
-        `${ANSI.dim}同步:${ANSI.reset} ${selectedBook.lastSyncedAt ? formatTimestamp(selectedBook.lastSyncedAt) : '尚未手动同步'}`,
+        `${ANSI.dim}${ICONS.sync} 同步:${ANSI.reset} ${selectedBook.lastSyncedAt ? formatTimestamp(selectedBook.lastSyncedAt) : '尚未手动同步'}`,
       );
-      detailLines.push(`${ANSI.dim}哈希:${ANSI.reset} ${selectedBook.partialMd5.slice(0, 12)}…`);
+      detailLines.push(`${ANSI.dim}  哈希:${ANSI.reset} ${selectedBook.partialMd5.slice(0, 12)}…`);
       const exists = fs.existsSync(selectedBook.filePath);
       detailLines.push(
         exists
-          ? `${ANSI.dim}文件:${ANSI.reset} ${truncateWidth(path.basename(selectedBook.filePath), detailW - 8)}`
-          : `${ANSI.fgRed}文件缺失: ${truncateWidth(path.basename(selectedBook.filePath), detailW - 12)}${ANSI.reset}`,
+          ? `${ANSI.dim}${ICONS.folder} 文件:${ANSI.reset} ${truncateWidth(path.basename(selectedBook.filePath), detailW - 10)}`
+          : `${ANSI.fgRed}${ICONS.warning} 文件缺失: ${truncateWidth(path.basename(selectedBook.filePath), detailW - 14)}${ANSI.reset}`,
       );
     } else {
       detailLines.push('');
@@ -201,21 +207,22 @@ export async function renderLibraryView(
         const isSel = idx === state.selectedIndex;
         const fmtTag = book.format === 'epub' ? 'EPUB' : 'MOBI';
         const pct = formatPercent(book.progress.percentage).padStart(5, ' ');
-        const syncIcon = book.lastSyncedAt ? '⇅' : ' ';
+        const syncIcon = book.lastSyncedAt ? ICONS.sync : ' ';
         const author = book.authors[0] ? ` — ${book.authors[0]}` : '';
         const rightMeta = ` [${fmtTag}] ${pct} ${syncIcon} `;
-        const titleBudget = Math.max(8, listW - rightMeta.length - 3);
-        const prefix = isSel ? ' ▸ ' : '   ';
+        const titleBudget = Math.max(8, listW - visibleWidth(rightMeta) - 3);
+        const prefix = isSel ? ` ${ICONS.cursor} ` : '   ';
         const titlePart = padRightWidth(book.title + author, titleBudget);
         const rawLine = prefix + titlePart + rightMeta;
         if (isSel) {
           leftCell = ANSI.bgHighlight + ANSI.bold + ANSI.fgBrightWhite + padRightWidth(rawLine, listW) + ANSI.reset;
         } else {
+          const tSplit = Math.min(titleBudget, Math.ceil(titleBudget * 0.68));
           leftCell =
             prefix +
-            padRightWidth(book.title, Math.min(titleBudget, Math.ceil(titleBudget * 0.68))) +
+            padRightWidth(book.title, tSplit) +
             ANSI.dim +
-            padRightWidth(author, Math.max(0, titleBudget - Math.min(titleBudget, Math.ceil(titleBudget * 0.68)))) +
+            padRightWidth(author, Math.max(0, titleBudget - tSplit)) +
             ANSI.fgCyan +
             ` [${fmtTag}]` +
             ANSI.fgGreen +
@@ -244,15 +251,26 @@ export async function renderLibraryView(
     }
   }
 
-  // Bottom status bar
-  const statusLeft = toast
-    ? ` ${toast}`
-    : ` [j/k]移动  [Enter]阅读  [b]BookOrbit书单  [s]手动同步  [r]扫描目录  [c]设置  [q]退出`;
+  // Bottom status bar / Vim command line
+  const statusLeft =
+    commandLine !== undefined && commandLine !== null
+      ? `:${commandLine}▏`
+      : toast
+        ? ` ${toast}`
+        : ` [j/k]移动 [C-d/u]半页 [gg/G]首尾 [l/Enter]阅读 [b]书单 [s]同步 [:]命令 [q]退出`;
+  const rightPending = pendingCmd ? ` ${pendingCmd} ` : '';
+  const leftBudget = Math.max(10, cols - visibleWidth(rightPending));
   out.push(
     moveTo(rows, 1) +
       ANSI.bgHeader +
-      (toast ? ANSI.fgBrightYellow : ANSI.dim) +
-      padRightWidth(statusLeft, cols) +
+      (commandLine !== undefined && commandLine !== null
+        ? ANSI.fgBrightWhite
+        : toast
+          ? ANSI.fgBrightYellow
+          : ANSI.dim) +
+      padRightWidth(statusLeft, leftBudget) +
+      ANSI.fgBrightCyan +
+      rightPending +
       ANSI.reset,
   );
 

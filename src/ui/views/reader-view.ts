@@ -11,6 +11,7 @@ import {
   type StyledSegment,
 } from '../../reader/layout.js';
 import { ANSI, formatPercent, moveTo, padRightWidth, truncateWidth, visibleWidth } from '../ansi.js';
+import { ICONS } from '../icons.js';
 
 export interface SearchMatch {
   chapterIndex: number;
@@ -139,7 +140,6 @@ export async function jumpToPercentage(
   let targetChapter = pos.chapterIndex;
   let targetCharOffset = pos.charOffset;
 
-  // If remote provided an EPUB DocFragment[N] and it is valid & close, honor it when percentage is 0 or boundary
   if (
     preferredChapterIndex !== undefined &&
     preferredChapterIndex !== null &&
@@ -223,6 +223,8 @@ export async function renderReaderView(
   cache: KittyImageCache,
   kitty: KittyCapabilities,
   suppressKitty: boolean,
+  commandLine?: string | null,
+  pendingCmd = '',
 ): Promise<{ textFrame: string; kittySequences: string }> {
   const layout = await ensureChapterLayout(state, rows, cols, cache, kitty);
   const viewportRows = Math.max(4, rows - 2);
@@ -233,9 +235,9 @@ export async function renderReaderView(
   const out: string[] = [];
 
   // Row 1: Top header bar
-  const titlePart = ` ${state.book.metadata.title} — ${chapter.title}`;
+  const titlePart = ` ${ICONS.library} ${state.book.metadata.title} — ${chapter.title}`;
   const pct = getCurrentPercentage(state);
-  const rightTop = ` ${formatPercent(pct)} `;
+  const rightTop = ` ${ICONS.bookmark} ${formatPercent(pct)} `;
   const headerAvail = Math.max(10, cols - visibleWidth(rightTop));
   out.push(
     moveTo(1, 1) +
@@ -285,7 +287,6 @@ export async function renderReaderView(
     }
 
     if (line.kind === 'image_slot') {
-      // Reserve blank terminal rows for Kitty image placement
       out.push(moveTo(screenRow, 1) + '\x1b[2K');
       const groupKey = `${line.imageId}@${lineIdx - line.slotIndex}`;
       const existing = visibleImages.get(groupKey);
@@ -305,7 +306,6 @@ export async function renderReaderView(
       continue;
     }
 
-    // Styled text line
     const indentStr = ' '.repeat(leftMargin + line.indent);
     const prefixStr = line.prefix ? ANSI.fgCyan + line.prefix + ANSI.reset : '';
     const bodyText = line.segments.map(renderStyledSegment).join('');
@@ -358,25 +358,36 @@ export async function renderReaderView(
 
   // Bottom status bar (row = rows)
   let statusBar: string;
-  if (state.searchMode) {
-    statusBar = ` 搜索正文: ${state.searchQuery}▏ (Enter 搜索 / Esc 取消)`;
+  const isCmd = commandLine !== undefined && commandLine !== null;
+  if (isCmd) {
+    statusBar = `:${commandLine}▏`;
+  } else if (state.searchMode) {
+    statusBar = `/${state.searchQuery}▏`;
   } else if (toast) {
     statusBar = ` ${toast}`;
   } else {
     const imgCount = layout.images.length;
-    const imgHint = imgCount > 0 ? ` · [i]看图(${imgCount})` : '';
+    const imgHint = imgCount > 0 ? ` · ${ICONS.image}[i](${imgCount})` : '';
     const matchHint =
       state.searchMatches.length > 0
-        ? ` · 匹配 ${state.searchMatchIndex + 1}/${state.searchMatches.length} (n/N)`
+        ? ` · ${ICONS.search} ${state.searchMatchIndex + 1}/${state.searchMatches.length} (n/N)`
         : '';
-    statusBar = ` 第 ${state.chapterIndex + 1}/${state.book.chapters.length} 章 · ${formatPercent(pct)} · ${state.book.format.toUpperCase()}${imgHint}${matchHint}  │  [s]同步 [t]目录 [?]帮助 [q]返回`;
+    statusBar = ` ${ICONS.toc} 第 ${state.chapterIndex + 1}/${state.book.chapters.length} 章 · ${formatPercent(pct)} · ${state.book.format.toUpperCase()}${imgHint}${matchHint}  │  ${ICONS.sync}[s] [t]目录 [:]命令 [?]帮助 [q]返回`;
   }
 
+  const rightPending = pendingCmd ? ` ${pendingCmd} ` : '';
+  const leftBudget = Math.max(10, cols - visibleWidth(rightPending));
   out.push(
     moveTo(rows, 1) +
       ANSI.bgHeader +
-      (state.searchMode || toast ? ANSI.fgBrightYellow : ANSI.dim) +
-      padRightWidth(truncateWidth(statusBar, cols), cols) +
+      (isCmd
+        ? ANSI.fgBrightWhite
+        : state.searchMode || toast
+          ? ANSI.fgBrightYellow
+          : ANSI.dim) +
+      padRightWidth(truncateWidth(statusBar, leftBudget), leftBudget) +
+      ANSI.fgBrightCyan +
+      rightPending +
       ANSI.reset,
   );
 

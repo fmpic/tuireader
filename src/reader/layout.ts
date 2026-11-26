@@ -1,6 +1,7 @@
 import stringWidth from 'string-width';
 import type { BlockNode, BookChapter, TextSpan } from '../formats/types.js';
 import { computeImageCellDimensions, type CellPixelSize } from '../graphics/kitty.js';
+import { ICONS } from '../ui/icons.js';
 
 export interface StyledSegment {
   text: string;
@@ -351,7 +352,7 @@ export function layoutChapter(chapter: BookChapter, options: LayoutOptions): Cha
             startLine,
             totalRows: 1,
           });
-          const label = `[图片: ${block.alt || block.imageId} (${dims.width}×${dims.height})]`;
+          const label = `[${ICONS.image} 图片: ${block.alt || block.imageId} (${dims.width}×${dims.height})]`;
           lines.push({
             kind: 'text',
             segments: [{ text: label, dim: true, italic: true }],

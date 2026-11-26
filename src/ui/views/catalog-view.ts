@@ -16,7 +16,9 @@ import {
   padRightWidth,
   renderProgressBar,
   truncateWidth,
+  visibleWidth,
 } from '../ansi.js';
+import { ICONS } from '../icons.js';
 
 export type FormatFilter = '' | 'epub' | 'mobi';
 
@@ -86,7 +88,6 @@ export function pickDownloadableFiles(detail: CatalogBookDetail): CatalogFile[] 
     const fmt = f.format.toLowerCase();
     return fmt === 'epub' || fmt === 'mobi' || fmt === 'azw' || fmt === 'azw3' || fmt === 'prc';
   });
-  // Prefer EPUB first, then MOBI/AZW3
   return supported.sort((a, b) => {
     const score = (fmt: string) => (fmt.toLowerCase() === 'epub' ? 0 : 1);
     return score(a.format) - score(b.format);
@@ -103,13 +104,15 @@ export async function renderCatalogView(
   kitty: KittyCapabilities,
   showImages: boolean,
   suppressKitty: boolean,
+  commandLine?: string | null,
+  pendingCmd = '',
 ): Promise<{ textFrame: string; kittySequences: string }> {
   const out: string[] = [];
   const sortOpt = CATALOG_SORT_OPTIONS[state.sortIndex] ?? CATALOG_SORT_OPTIONS[0]!;
   const filterLabel = state.formatFilter ? state.formatFilter.toUpperCase() : '全部';
   const totalPages = Math.max(1, Math.ceil(state.total / state.size));
 
-  const headerText = ` ☁ BookOrbit 远端书单  │  第 ${state.page}/${totalPages} 页 (共 ${state.total} 本)  │  格式:${filterLabel}  排序:${sortOpt.label}`;
+  const headerText = ` ${ICONS.cloud} BookOrbit 远端书单  │  第 ${state.page}/${totalPages} 页 (共 ${state.total} 本)  │  格式:${filterLabel}  排序:${sortOpt.label}`;
   out.push(
     moveTo(1, 1) +
       ANSI.bgHeader +
@@ -124,15 +127,15 @@ export async function renderCatalogView(
     const dl = state.downloading;
     const ratio = dl.totalBytes > 0 ? dl.receivedBytes / dl.totalBytes : 0;
     const bar = renderProgressBar(ratio, 20);
-    const dlLine = ` 正在下载: ${dl.bookTitle} [${bar}] ${formatBytes(dl.receivedBytes)} / ${formatBytes(dl.totalBytes)}`;
+    const dlLine = ` ${ICONS.download} 正在下载: ${dl.bookTitle} [${bar}] ${formatBytes(dl.receivedBytes)} / ${formatBytes(dl.totalBytes)}`;
     out.push(moveTo(2, 1) + ANSI.bgDark + ANSI.fgGreen + padRightWidth(dlLine, cols) + ANSI.reset);
   } else if (state.searchMode || state.searchQuery) {
     const sLine = state.searchMode
-      ? ` 搜索 BookOrbit: ${state.searchQuery}▏ (Enter 执行搜索 / Esc 清除)`
-      : ` 搜索关键词: "${state.searchQuery}" — 按 / 修改或清空`;
+      ? ` ${ICONS.search} /${state.searchQuery}▏ (Enter 搜索 · Esc 清除)`
+      : ` ${ICONS.search} 关键词: "${state.searchQuery}" — 按 / 修改或清空`;
     out.push(moveTo(2, 1) + ANSI.bgDark + ANSI.fgBrightYellow + padRightWidth(sLine, cols) + ANSI.reset);
   } else {
-    const helpLine = ` [/]搜索  [f]格式筛选  [o]切换排序  [n/p]翻页  [d/Enter]下载或打开  [Esc]返回书架`;
+    const helpLine = ` [/]搜索  [f]格式  [o]排序  [H/L]上下页  [l/Enter/d]打开或下载  [h/q]返回书架`;
     out.push(moveTo(2, 1) + ANSI.dim + padRightWidth(helpLine, cols) + ANSI.reset);
   }
 
@@ -206,22 +209,22 @@ export async function renderCatalogView(
     const statusText = formatReadStatus(selectedItem.readStatus);
     const pctText =
       selectedItem.progressPercentage != null ? ` (${formatPercent(selectedItem.progressPercentage)})` : '';
-    detailLines.push(`${ANSI.dim}远端状态:${ANSI.reset} ${statusText}${pctText}`);
+    detailLines.push(`${ANSI.dim}${ICONS.cloud} 远端状态:${ANSI.reset} ${statusText}${pctText}`);
     detailLines.push(
-      `${ANSI.dim}本地状态:${ANSI.reset} ${isDownloadedFn(selectedItem.id) ? `${ANSI.fgGreen}已下载${ANSI.reset}` : '未下载'}`,
+      `${ANSI.dim}${ICONS.folder} 本地状态:${ANSI.reset} ${isDownloadedFn(selectedItem.id) ? `${ANSI.fgGreen}${ICONS.check} 已下载${ANSI.reset}` : '未下载'}`,
     );
 
     if (detail) {
       const files = pickDownloadableFiles(detail);
       if (files.length > 0) {
-        detailLines.push(`${ANSI.dim}可下载文件:${ANSI.reset}`);
+        detailLines.push(`${ANSI.dim}${ICONS.download} 可下载文件:${ANSI.reset}`);
         for (const f of files.slice(0, 4)) {
           detailLines.push(
-            `  • ${f.format.toUpperCase()} (${formatBytes(f.sizeBytes ?? f.sourceSizeBytes)})`,
+            `  ${ICONS.file} ${f.format.toUpperCase()} (${formatBytes(f.sizeBytes ?? f.sourceSizeBytes)})`,
           );
         }
       } else {
-        detailLines.push(`${ANSI.fgYellow}无 EPUB/MOBI 格式文件${ANSI.reset}`);
+        detailLines.push(`${ANSI.fgYellow}${ICONS.warning} 无 EPUB/MOBI 格式文件${ANSI.reset}`);
       }
       if (detail.description) {
         detailLines.push('');
@@ -243,12 +246,12 @@ export async function renderCatalogView(
     if (state.loading && state.items.length === 0) {
       leftCell =
         i === Math.floor(bodyRows / 2)
-          ? ANSI.fgCyan + padRightWidth('   正在从 BookOrbit 获取书单…', listW) + ANSI.reset
+          ? ANSI.fgCyan + padRightWidth(`   ${ICONS.sync} 正在从 BookOrbit 获取书单…`, listW) + ANSI.reset
           : ' '.repeat(listW);
     } else if (state.error) {
       leftCell =
         i === Math.floor(bodyRows / 2)
-          ? ANSI.fgRed + padRightWidth(`   加载失败: ${state.error}`, listW) + ANSI.reset
+          ? ANSI.fgRed + padRightWidth(`   ${ICONS.cross} 加载失败: ${state.error}`, listW) + ANSI.reset
           : ' '.repeat(listW);
     } else if (state.items.length === 0) {
       leftCell =
@@ -269,11 +272,11 @@ export async function renderCatalogView(
           .slice(0, 2)
           .join('/');
         const fmtTag = fmts || (item.formats[0]?.toUpperCase() ?? 'FILE');
-        const stTag = downloaded ? '[已下]' : `[${formatReadStatus(item.readStatus)}]`;
+        const stTag = downloaded ? `[${ICONS.check}本地]` : `[${formatReadStatus(item.readStatus)}]`;
         const rightMeta = ` [${fmtTag}] ${stTag} `;
         const author = item.authors[0] ? ` — ${item.authors[0]}` : '';
-        const prefix = isSel ? ' ▸ ' : '   ';
-        const titleBudget = Math.max(8, listW - rightMeta.length - 4);
+        const prefix = isSel ? ` ${ICONS.cursor} ` : '   ';
+        const titleBudget = Math.max(8, listW - visibleWidth(rightMeta) - 4);
         const rawLine = prefix + padRightWidth(item.title + author, titleBudget) + rightMeta;
         if (isSel) {
           leftCell = ANSI.bgHighlight + ANSI.bold + ANSI.fgBrightWhite + padRightWidth(rawLine, listW) + ANSI.reset;
@@ -330,7 +333,7 @@ export async function renderCatalogView(
         '│' +
         ANSI.reset +
         ANSI.bold +
-        padRightWidth(` 选择下载格式: ${fp.book.title}`, innerW) +
+        padRightWidth(` ${ICONS.download} 选择下载格式: ${fp.book.title}`, innerW) +
         ANSI.reset +
         ANSI.fgCyan +
         '│' +
@@ -338,7 +341,7 @@ export async function renderCatalogView(
     );
     fp.files.forEach((f, idx) => {
       const sel = idx === fp.selectedIdx;
-      const line = ` ${sel ? '▸' : ' '} ${f.format.toUpperCase()} — ${formatBytes(f.sizeBytes ?? f.sourceSizeBytes)} (${f.downloadVariant})`;
+      const line = ` ${sel ? ICONS.cursor : ' '} ${f.format.toUpperCase()} — ${formatBytes(f.sizeBytes ?? f.sourceSizeBytes)} (${f.downloadVariant})`;
       out.push(
         moveTo(startR + 2 + idx, startC) +
           ANSI.fgCyan +
@@ -358,7 +361,7 @@ export async function renderCatalogView(
         '│' +
         ANSI.reset +
         ANSI.dim +
-        padRightWidth(' j/k 选择 · Enter 下载 · Esc 取消', innerW) +
+        padRightWidth(' j/k 选择 · l/Enter 下载 · h/q/Esc 取消', innerW) +
         ANSI.reset +
         ANSI.fgCyan +
         '│' +
@@ -374,14 +377,25 @@ export async function renderCatalogView(
     );
   }
 
-  const statusText = toast
-    ? ` ${toast}`
-    : ` [Enter/d]下载或打开  [n/p]翻页  [/]搜索  [f]格式  [o]排序  [r]刷新  [Esc]返回本地书架`;
+  const statusText =
+    commandLine !== undefined && commandLine !== null
+      ? `:${commandLine}▏`
+      : toast
+        ? ` ${toast}`
+        : ` [j/k]移动 [C-d/u]半页 [H/L]翻页 [l/Enter/d]打开或下载 [/]搜索 [h/q]返回书架`;
+  const rightPending = pendingCmd ? ` ${pendingCmd} ` : '';
+  const leftBudget = Math.max(10, cols - visibleWidth(rightPending));
   out.push(
     moveTo(rows, 1) +
       ANSI.bgHeader +
-      (toast ? ANSI.fgBrightYellow : ANSI.dim) +
-      padRightWidth(statusText, cols) +
+      (commandLine !== undefined && commandLine !== null
+        ? ANSI.fgBrightWhite
+        : toast
+          ? ANSI.fgBrightYellow
+          : ANSI.dim) +
+      padRightWidth(statusText, leftBudget) +
+      ANSI.fgBrightCyan +
+      rightPending +
       ANSI.reset,
   );
 

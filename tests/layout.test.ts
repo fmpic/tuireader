@@ -63,7 +63,7 @@ describe('Layout & CJK reflow engine', () => {
       imageDimensions: dims,
     });
     expect(withoutImg.lines.some((l) => l.kind === 'image_slot')).toBe(false);
-    expect(withoutImg.lines.some((l) => l.kind === 'text' && l.plainText.includes('[图片: 插图'))).toBe(true);
+    expect(withoutImg.lines.some((l) => l.kind === 'text' && l.plainText.includes('图片: 插图'))).toBe(true);
   });
 
   it('maps percentage <-> book position accurately across multiple chapters', () => {
