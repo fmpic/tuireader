@@ -29,11 +29,11 @@ export function renderHelpModal(context: 'library' | 'catalog' | 'reader', rows:
       ['h / q / Esc', '返回本地书架 (C-o 返回)'],
     ],
     reader: [
-      ['j / k / ↑ / ↓', '逐行滚动正文与内嵌图片'],
+      ['j / k / ↑ / ↓', '逐行滚动本章正文与内嵌图片'],
       ['C-d / C-u', '向下 / 向上滚动半页'],
       ['C-f / C-b / Space', '向下 / 向上翻整页 (PgDn / PgUp)'],
       ['gg / G', '跳至本章开头 / 末尾'],
-      ['h / l 或 [ / ]', '上一章 / 下一章'],
+      ['h / l', '上一章末尾 / 下一章开头'],
       ['t', '打开目录 (TOC) 跳转'],
       ['i / I', '全屏看图 (Kitty) / 开关正文内嵌图片'],
       ['s', '手动与 BookOrbit 同步阅读进度'],

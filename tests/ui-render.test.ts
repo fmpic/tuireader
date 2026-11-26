@@ -12,7 +12,11 @@ import { createTocModal, handleTocModalKey, renderTocModal } from '../src/ui/mod
 import { parseKeySequence } from '../src/ui/terminal.js';
 import { createCatalogViewState, renderCatalogView } from '../src/ui/views/catalog-view.js';
 import { createLibraryViewState, renderLibraryView } from '../src/ui/views/library-view.js';
-import { createReaderViewState, renderReaderView } from '../src/ui/views/reader-view.js';
+import {
+  createReaderViewState,
+  handleReaderNavigationKey,
+  renderReaderView,
+} from '../src/ui/views/reader-view.js';
 
 const MOCK_KITTY: KittyCapabilities = {
   supported: true,
@@ -188,5 +192,128 @@ describe('TUI views, modals, key parser, and Kitty inline scrolling crop', () =>
     expect(renderSettingsModal(settings, 24, 80)).toContain('BookOrbit 同步设置');
 
     expect(renderHelpModal('reader', 24, 80)).toContain('快捷键帮助');
+  });
+
+  it('stops at chapter end/start with toast on j/k/page scroll and only switches chapters via h/l', async () => {
+    const book: ParsedBook = {
+      filePath: '/tmp/multi-chapter.epub',
+      format: 'epub',
+      partialMd5: 'c'.repeat(32),
+      metadata: { title: '多章测试', authors: ['作者'] },
+      toc: [
+        { label: '第一章', chapterIndex: 0, depth: 0 },
+        { label: '第二章', chapterIndex: 1, depth: 0 },
+      ],
+      totalChars: 1200,
+      chapters: [
+        {
+          index: 0,
+          id: 'c0',
+          href: 'c0.xhtml',
+          title: '第一章',
+          charCount: 600,
+          charOffsetStart: 0,
+          blocks: Array.from({ length: 12 }, (_, idx) => ({
+            type: 'paragraph' as const,
+            spans: [{ text: `第一章第 ${idx + 1} 段内容，用于测试滚动到底部不自动翻章。` }],
+          })),
+        },
+        {
+          index: 1,
+          id: 'c1',
+          href: 'c1.xhtml',
+          title: '第二章',
+          charCount: 600,
+          charOffsetStart: 600,
+          blocks: Array.from({ length: 12 }, (_, idx) => ({
+            type: 'paragraph' as const,
+            spans: [{ text: `第二章第 ${idx + 1} 段内容，用于测试 h/l 切换上下章节。` }],
+          })),
+        },
+      ],
+      async getImage() {
+        return null;
+      },
+      close() {},
+    };
+
+    const cache = new KittyImageCache(4);
+    const reader = createReaderViewState(book, 0, 60, false);
+    const rows = 14;
+    const cols = 80;
+
+    const keyOf = (seq: string) => parseKeySequence(seq)[0]!;
+
+    // Jump to end of chapter 0 with G
+    const jumpEnd = await handleReaderNavigationKey(reader, keyOf('G'), rows, cols, cache, MOCK_KITTY);
+    expect(jumpEnd).toMatchObject({ progressChanged: true, clearToast: true });
+    const endScrollTop = reader.scrollTop;
+    expect(endScrollTop).toBeGreaterThan(0);
+
+    // Pressing j (and C-d / Space / Down) at chapter end stays in chapter 0 and returns end-of-chapter toast
+    for (const seq of ['j', '\x04', ' ', '\x1b[B']) {
+      const res = await handleReaderNavigationKey(reader, keyOf(seq), rows, cols, cache, MOCK_KITTY);
+      expect(reader.chapterIndex).toBe(0);
+      expect(reader.scrollTop).toBe(endScrollTop);
+      expect(res?.progressChanged).toBe(false);
+      expect(res?.toast).toContain('已到达本章末尾');
+    }
+
+    // Status bar displays the end-of-chapter prompt
+    const endFrame = await renderReaderView(
+      reader,
+      rows,
+      cols,
+      '已到达本章末尾，请按 h/l 切换上下章节',
+      cache,
+      MOCK_KITTY,
+      false,
+    );
+    expect(endFrame.textFrame).toContain('已到达本章末尾，请按 h/l 切换上下章节');
+
+    // Non-h/l keys (right arrow / ] / left arrow / [) do not switch chapters
+    for (const seq of ['\x1b[C', ']', '\x1b[D', '[']) {
+      const res = await handleReaderNavigationKey(reader, keyOf(seq), rows, cols, cache, MOCK_KITTY);
+      expect(res).toBeNull();
+      expect(reader.chapterIndex).toBe(0);
+    }
+
+    // Pressing l switches to chapter 1 at scrollTop 0
+    const nextCh = await handleReaderNavigationKey(reader, keyOf('l'), rows, cols, cache, MOCK_KITTY);
+    expect(nextCh).toMatchObject({ progressChanged: true, clearToast: true });
+    expect(reader.chapterIndex).toBe(1);
+    expect(reader.scrollTop).toBe(0);
+
+    // Pressing k (and C-u / Up) at top of chapter 1 does NOT auto-jump back to chapter 0
+    for (const seq of ['k', '\x15', '\x1b[A']) {
+      const res = await handleReaderNavigationKey(reader, keyOf(seq), rows, cols, cache, MOCK_KITTY);
+      expect(reader.chapterIndex).toBe(1);
+      expect(reader.scrollTop).toBe(0);
+      expect(res?.progressChanged).toBe(false);
+      expect(res?.toast).toContain('已到达本章开头');
+    }
+
+    // Pressing l on the last chapter warns it's already the last chapter
+    const lastChWarn = await handleReaderNavigationKey(reader, keyOf('l'), rows, cols, cache, MOCK_KITTY);
+    expect(reader.chapterIndex).toBe(1);
+    expect(lastChWarn).toEqual({ progressChanged: false, toast: '已是最后一章' });
+
+    // Pressing j at the bottom of the last chapter also prompts end of chapter without changing chapter
+    await handleReaderNavigationKey(reader, keyOf('G'), rows, cols, cache, MOCK_KITTY);
+    const lastChBottom = await handleReaderNavigationKey(reader, keyOf('j'), rows, cols, cache, MOCK_KITTY);
+    expect(reader.chapterIndex).toBe(1);
+    expect(lastChBottom).toEqual({
+      progressChanged: false,
+      toast: '已到达本章末尾（已是最后一章）',
+    });
+
+    // Pressing h switches back to the end of chapter 0, and pressing h again warns it's the first chapter
+    const prevCh = await handleReaderNavigationKey(reader, keyOf('h'), rows, cols, cache, MOCK_KITTY);
+    expect(prevCh).toMatchObject({ progressChanged: true, clearToast: true });
+    expect(reader.chapterIndex).toBe(0);
+    expect(reader.scrollTop).toBe(endScrollTop);
+
+    const firstChWarn = await handleReaderNavigationKey(reader, keyOf('h'), rows, cols, cache, MOCK_KITTY);
+    expect(firstChWarn).toEqual({ progressChanged: false, toast: '已是第一章' });
   });
 });

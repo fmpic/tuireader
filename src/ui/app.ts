@@ -75,6 +75,7 @@ import {
   findVisibleImageIndex,
   getCurrentCharOffset,
   getCurrentPercentage,
+  handleReaderNavigationKey,
   jumpToPercentage,
   renderReaderView,
   searchInBook,
@@ -213,11 +214,20 @@ export class TuiReaderApp {
     }, 800);
   }
 
+  private clearToast(): void {
+    this.toast = '';
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+  }
+
   private showToast(msg: string, durationMs = 3500): void {
     this.toast = msg;
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => {
       this.toast = '';
+      this.toastTimer = null;
       this.scheduleRender();
     }, durationMs);
     this.scheduleRender();
@@ -985,8 +995,6 @@ export class TuiReaderApp {
     if (!st) return;
     const { rows, cols } = this.terminal.getSize();
     const viewportRows = Math.max(4, rows - 2);
-    const halfPage = Math.max(1, Math.floor(viewportRows / 2));
-    const fullPage = Math.max(1, viewportRows - 2);
 
     if (st.searchMode) {
       if (key.name === 'escape') {
@@ -1014,12 +1022,12 @@ export class TuiReaderApp {
     }
 
     const layout = await ensureChapterLayout(st, rows, cols, this.imageCache, this.kitty);
-    const maxScroll = Math.max(0, layout.lines.length - viewportRows);
 
     // Handle Vim `gg` chord -> jump to top of chapter
     if (key.name === 'g' && !key.ctrl && !key.meta) {
       if (this.pendingKey === 'g') {
         this.clearPendingKey();
+        this.clearToast();
         st.scrollTop = 0;
         this.saveCurrentReaderProgress();
       } else {
@@ -1035,105 +1043,19 @@ export class TuiReaderApp {
       return;
     }
 
-    if (key.name === 'j' || key.name === 'down' || (key.ctrl && key.name === 'e')) {
-      if (st.scrollTop < maxScroll) {
-        st.scrollTop += 1;
-      } else if (st.chapterIndex < st.book.chapters.length - 1) {
-        await this.goToChapter(st.chapterIndex + 1, 0);
+    const nav = await handleReaderNavigationKey(st, key, rows, cols, this.imageCache, this.kitty);
+    if (nav) {
+      if (nav.clearToast) {
+        this.clearToast();
       }
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if (key.name === 'k' || key.name === 'up' || (key.ctrl && key.name === 'y')) {
-      if (st.scrollTop > 0) {
-        st.scrollTop -= 1;
-      } else if (st.chapterIndex > 0) {
-        await this.goToChapter(st.chapterIndex - 1, -1);
-      }
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if (key.ctrl && key.name === 'd') {
-      if (st.scrollTop < maxScroll) {
-        st.scrollTop = Math.min(maxScroll, st.scrollTop + halfPage);
-      } else if (st.chapterIndex < st.book.chapters.length - 1) {
-        await this.goToChapter(st.chapterIndex + 1, 0);
-      }
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if (key.ctrl && key.name === 'u') {
-      if (st.scrollTop > 0) {
-        st.scrollTop = Math.max(0, st.scrollTop - halfPage);
-      } else if (st.chapterIndex > 0) {
-        await this.goToChapter(st.chapterIndex - 1, -1);
-      }
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if ((key.ctrl && key.name === 'f') || key.name === 'space' || key.name === 'pagedown') {
-      if (st.scrollTop < maxScroll) {
-        st.scrollTop = Math.min(maxScroll, st.scrollTop + fullPage);
-      } else if (st.chapterIndex < st.book.chapters.length - 1) {
-        await this.goToChapter(st.chapterIndex + 1, 0);
-      }
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if ((key.ctrl && key.name === 'b') || key.name === 'pageup') {
-      if (st.scrollTop > 0) {
-        st.scrollTop = Math.max(0, st.scrollTop - fullPage);
-      } else if (st.chapterIndex > 0) {
-        await this.goToChapter(st.chapterIndex - 1, -1);
-      }
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if (key.name === 'l' || key.name === 'right' || key.name === ']') {
-      if (st.chapterIndex < st.book.chapters.length - 1) {
-        await this.goToChapter(st.chapterIndex + 1, 0);
+      if (nav.progressChanged) {
         this.saveCurrentReaderProgress();
-        this.scheduleRender();
-      } else {
-        this.showToast('已是最后一章');
       }
-      return;
-    }
-
-    if (key.name === 'h' || key.name === 'left' || key.name === '[') {
-      if (st.chapterIndex > 0) {
-        await this.goToChapter(st.chapterIndex - 1, 0);
-        this.saveCurrentReaderProgress();
-        this.scheduleRender();
+      if (nav.toast) {
+        this.showToast(nav.toast);
       } else {
-        this.showToast('已是第一章');
+        this.scheduleRender();
       }
-      return;
-    }
-
-    if (key.name === 'home') {
-      st.scrollTop = 0;
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
-      return;
-    }
-
-    if (key.name === 'G' || key.name === 'end') {
-      st.scrollTop = maxScroll;
-      this.saveCurrentReaderProgress();
-      this.scheduleRender();
       return;
     }
 
@@ -1242,6 +1164,7 @@ export class TuiReaderApp {
   private async goToChapter(targetIdx: number, scrollTarget: number): Promise<void> {
     const st = this.readerState;
     if (!st) return;
+    this.clearToast();
     const { rows, cols } = this.terminal.getSize();
     const viewportRows = Math.max(4, rows - 2);
     st.chapterIndex = Math.max(0, Math.min(st.book.chapters.length - 1, targetIdx));

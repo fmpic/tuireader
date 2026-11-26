@@ -12,6 +12,7 @@ import {
 } from '../../reader/layout.js';
 import { ANSI, formatPercent, moveTo, padRightWidth, truncateWidth, visibleWidth } from '../ansi.js';
 import { ICONS } from '../icons.js';
+import type { KeyEvent } from '../terminal.js';
 
 export interface SearchMatch {
   chapterIndex: number;
@@ -155,6 +156,121 @@ export async function jumpToPercentage(
   state.chapterIndex = targetChapter;
   state.lastLayoutKey = '';
   await ensureChapterLayout(state, rows, cols, cache, kitty, targetCharOffset);
+}
+
+export interface ReaderNavigationResult {
+  progressChanged: boolean;
+  toast?: string;
+  clearToast?: boolean;
+}
+
+export async function handleReaderNavigationKey(
+  state: ReaderViewState,
+  key: KeyEvent,
+  rows: number,
+  cols: number,
+  cache: KittyImageCache,
+  kitty: KittyCapabilities,
+): Promise<ReaderNavigationResult | null> {
+  const layout = await ensureChapterLayout(state, rows, cols, cache, kitty);
+  const viewportRows = Math.max(4, rows - 2);
+  const halfPage = Math.max(1, Math.floor(viewportRows / 2));
+  const fullPage = Math.max(1, viewportRows - 2);
+  const maxScroll = Math.max(0, layout.lines.length - viewportRows);
+
+  let downStep = 0;
+  if (
+    (key.name === 'j' && !key.ctrl && !key.meta) ||
+    (key.name === 'down' && !key.ctrl && !key.meta) ||
+    (key.ctrl && !key.meta && key.name === 'e')
+  ) {
+    downStep = 1;
+  } else if (key.ctrl && !key.meta && key.name === 'd') {
+    downStep = halfPage;
+  } else if (
+    (key.ctrl && !key.meta && key.name === 'f') ||
+    (key.name === 'space' && !key.ctrl && !key.meta) ||
+    (key.name === 'pagedown' && !key.ctrl && !key.meta)
+  ) {
+    downStep = fullPage;
+  }
+
+  if (downStep > 0) {
+    if (state.scrollTop < maxScroll) {
+      state.scrollTop = Math.min(maxScroll, state.scrollTop + downStep);
+      return { progressChanged: true, clearToast: true };
+    }
+    const toast =
+      state.chapterIndex < state.book.chapters.length - 1
+        ? '已到达本章末尾，请按 h/l 切换上下章节'
+        : '已到达本章末尾（已是最后一章）';
+    return { progressChanged: false, toast };
+  }
+
+  let upStep = 0;
+  if (
+    (key.name === 'k' && !key.ctrl && !key.meta) ||
+    (key.name === 'up' && !key.ctrl && !key.meta) ||
+    (key.ctrl && !key.meta && key.name === 'y')
+  ) {
+    upStep = 1;
+  } else if (key.ctrl && !key.meta && key.name === 'u') {
+    upStep = halfPage;
+  } else if (
+    (key.ctrl && !key.meta && key.name === 'b') ||
+    (key.name === 'pageup' && !key.ctrl && !key.meta)
+  ) {
+    upStep = fullPage;
+  }
+
+  if (upStep > 0) {
+    if (state.scrollTop > 0) {
+      state.scrollTop = Math.max(0, state.scrollTop - upStep);
+      return { progressChanged: true, clearToast: true };
+    }
+    const toast =
+      state.chapterIndex > 0
+        ? '已到达本章开头，请按 h/l 切换上下章节'
+        : '已到达本章开头（已是第一章）';
+    return { progressChanged: false, toast };
+  }
+
+  if (key.name === 'l' && !key.ctrl && !key.meta) {
+    if (state.chapterIndex < state.book.chapters.length - 1) {
+      state.chapterIndex += 1;
+      state.lastLayoutKey = '';
+      await ensureChapterLayout(state, rows, cols, cache, kitty, 0);
+      state.scrollTop = 0;
+      return { progressChanged: true, clearToast: true };
+    }
+    return { progressChanged: false, toast: '已是最后一章' };
+  }
+
+  if (key.name === 'h' && !key.ctrl && !key.meta) {
+    if (state.chapterIndex > 0) {
+      state.chapterIndex -= 1;
+      state.lastLayoutKey = '';
+      const prevLayout = await ensureChapterLayout(state, rows, cols, cache, kitty, 0);
+      state.scrollTop = Math.max(0, prevLayout.lines.length - viewportRows);
+      return { progressChanged: true, clearToast: true };
+    }
+    return { progressChanged: false, toast: '已是第一章' };
+  }
+
+  if (key.name === 'home' && !key.ctrl && !key.meta) {
+    state.scrollTop = 0;
+    return { progressChanged: true, clearToast: true };
+  }
+
+  if (
+    (key.name === 'G' && !key.ctrl && !key.meta) ||
+    (key.name === 'end' && !key.ctrl && !key.meta)
+  ) {
+    state.scrollTop = maxScroll;
+    return { progressChanged: true, clearToast: true };
+  }
+
+  return null;
 }
 
 export function findVisibleImageIndex(state: ReaderViewState, viewportRows: number): number {
@@ -372,7 +488,7 @@ export async function renderReaderView(
       state.searchMatches.length > 0
         ? ` · ${ICONS.search} ${state.searchMatchIndex + 1}/${state.searchMatches.length} (n/N)`
         : '';
-    statusBar = ` ${ICONS.toc} 第 ${state.chapterIndex + 1}/${state.book.chapters.length} 章 · ${formatPercent(pct)} · ${state.book.format.toUpperCase()}${imgHint}${matchHint}  │  ${ICONS.sync}[s] [t]目录 [:]命令 [?]帮助 [q]返回`;
+    statusBar = ` ${ICONS.toc} 第 ${state.chapterIndex + 1}/${state.book.chapters.length} 章 · ${formatPercent(pct)} · ${state.book.format.toUpperCase()}${imgHint}${matchHint}  │  [h/l]章节 [t]目录 ${ICONS.sync}[s] [:]命令 [?]帮助 [q]返回`;
   }
 
   const rightPending = pendingCmd ? ` ${pendingCmd} ` : '';
