@@ -1,0 +1,172 @@
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import type { ParsedBook } from '../src/formats/types.js';
+import { KittyImageCache } from '../src/graphics/image-cache.js';
+import type { KittyCapabilities } from '../src/graphics/kitty.js';
+import { createDefaultConfig } from '../src/storage/config-store.js';
+import { renderHelpModal } from '../src/ui/modals/help-modal.js';
+import { renderImageModal } from '../src/ui/modals/image-modal.js';
+import { createSettingsModal, handleSettingsModalKey, renderSettingsModal } from '../src/ui/modals/settings-modal.js';
+import { handleSyncModalKey, renderSyncModal, type SyncModalState } from '../src/ui/modals/sync-modal.js';
+import { createTocModal, handleTocModalKey, renderTocModal } from '../src/ui/modals/toc-modal.js';
+import { parseKeySequence } from '../src/ui/terminal.js';
+import { createCatalogViewState, renderCatalogView } from '../src/ui/views/catalog-view.js';
+import { createLibraryViewState, renderLibraryView } from '../src/ui/views/library-view.js';
+import { createReaderViewState, renderReaderView } from '../src/ui/views/reader-view.js';
+
+const MOCK_KITTY: KittyCapabilities = {
+  supported: true,
+  inTmux: false,
+  cellSize: { cellWidthPx: 10, cellHeightPx: 20 },
+};
+
+describe('TUI views, modals, key parser, and Kitty inline scrolling crop', () => {
+  it('parses arrow keys, Ctrl shortcuts, UTF-8 Chinese input, and PageUp/Down', () => {
+    const events = parseKeySequence('\x1b[A\x1b[6~\x13中');
+    expect(events.map((e) => ({ name: e.name, ctrl: e.ctrl, char: e.char }))).toEqual([
+      { name: 'up', ctrl: false, char: undefined },
+      { name: 'pagedown', ctrl: false, char: undefined },
+      { name: 's', ctrl: true, char: undefined },
+      { name: '中', ctrl: false, char: '中' },
+    ]);
+  });
+
+  it('renders reader view with Kitty inline image and crops vertically when scrolled', async () => {
+    const imgBuf = await sharp({
+      create: { width: 200, height: 200, channels: 4, background: { r: 30, g: 140, b: 240, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+
+    const book: ParsedBook = {
+      filePath: '/tmp/test.epub',
+      format: 'epub',
+      partialMd5: 'a'.repeat(32),
+      metadata: { title: '图文测试', authors: ['作者'] },
+      toc: [{ label: '第一章', chapterIndex: 0, depth: 0 }],
+      totalChars: 300,
+      chapters: [
+        {
+          index: 0,
+          id: 'c0',
+          href: 'c0.xhtml',
+          title: '第一章',
+          charCount: 300,
+          charOffsetStart: 0,
+          blocks: [
+            { type: 'heading', level: 1, text: '第一章' },
+            { type: 'image', imageId: 'img1', alt: '插图' },
+            { type: 'paragraph', spans: [{ text: '正文内容测试段落。'.repeat(10) }] },
+          ],
+        },
+      ],
+      async getImage(id) {
+        return id === 'img1' ? { id, mimeType: 'image/png', data: imgBuf } : null;
+      },
+      close() {},
+    };
+
+    const cache = new KittyImageCache(8);
+    const reader = createReaderViewState(book, 0, 70, true);
+
+    // Top of chapter: image fully visible -> transmits + places without vertical crop
+    const frameTop = await renderReaderView(reader, 24, 90, '', cache, MOCK_KITTY, false);
+    expect(frameTop.textFrame).toContain('图文测试');
+    expect(frameTop.kittySequences).toContain('a=t,f=100');
+    expect(frameTop.kittySequences).toContain('a=p,i=');
+
+    // Scroll partially into the image slot -> emits Kitty source-rectangle crop (y=...)
+    const firstSlotIdx = reader.layout!.lines.findIndex((l) => l.kind === 'image_slot');
+    expect(firstSlotIdx).toBeGreaterThanOrEqual(0);
+    reader.scrollTop = firstSlotIdx + 2;
+
+    const frameScrolled = await renderReaderView(reader, 24, 90, '', cache, MOCK_KITTY, false);
+    expect(frameScrolled.kittySequences).not.toContain('a=t,f=100'); // cached on terminal!
+    expect(frameScrolled.kittySequences).toContain('y=40'); // 2 rows * 20px
+
+    // Fullscreen image modal
+    const modalFrame = await renderImageModal(
+      { images: [{ imageId: 'img1', alt: '插图' }], currentIndex: 0, loading: false },
+      24,
+      90,
+      (id) => book.getImage(id),
+      cache,
+      MOCK_KITTY,
+      book.partialMd5,
+    );
+    expect(modalFrame.textFrame).toContain('图片预览 (1/1)');
+    expect(modalFrame.kittySequences).toContain('a=p,i=');
+  });
+
+  it('renders library, catalog, TOC, sync, settings, and help views cleanly', async () => {
+    const cache = new KittyImageCache(4);
+    const lib = createLibraryViewState([
+      {
+        partialMd5: 'b'.repeat(32),
+        filePath: '/tmp/demo.epub',
+        format: 'epub',
+        title: '三体',
+        authors: ['刘慈欣'],
+        progress: { chapterIndex: 1, charOffset: 100, percentage: 0.35, updatedAt: 1700000000 },
+        addedAt: 1700000000,
+      },
+    ]);
+    const libFrame = await renderLibraryView(lib, 24, 100, true, '', cache, MOCK_KITTY, true, false);
+    expect(libFrame.textFrame).toContain('本地书架');
+    expect(libFrame.textFrame).toContain('三体');
+
+    const cat = createCatalogViewState();
+    cat.items = [
+      {
+        id: 1,
+        title: '银河帝国',
+        authors: ['阿西莫夫'],
+        seriesId: null,
+        seriesName: null,
+        seriesIndex: null,
+        progressPercentage: 12,
+        lastReadAt: null,
+        readStatus: 'reading',
+        formats: ['epub', 'mobi'],
+        hasCover: false,
+        thumbnailUrl: null,
+        detailUrl: '/detail/1',
+        addedAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ];
+    cat.total = 1;
+    const catFrame = await renderCatalogView(cat, 24, 100, () => false, '', cache, MOCK_KITTY, true, false);
+    expect(catFrame.textFrame).toContain('BookOrbit 远端书单');
+    expect(catFrame.textFrame).toContain('银河帝国');
+
+    const toc = createTocModal([{ label: '第一章', chapterIndex: 0, depth: 0 }], 0);
+    expect(handleTocModalKey(toc, { name: 'enter', ctrl: false, meta: false, shift: false, raw: '\r' }, 10)).toMatchObject({
+      action: 'select',
+    });
+    expect(renderTocModal(toc, 24, 80, 0)).toContain('目录');
+
+    const syncState: SyncModalState = {
+      phase: {
+        kind: 'conflict',
+        bookTitle: '三体',
+        localPercentage: 0.2,
+        localUpdatedAt: 1700000000,
+        remote: { document: 'b'.repeat(32), percentage: 0.55, device: 'KOReader', timestamp: 1700000500 },
+        remoteIsAhead: true,
+        remoteIsNewer: true,
+      },
+    };
+    expect(renderSyncModal(syncState, 24, 80)).toContain('同步进度冲突');
+    expect(handleSyncModalKey(syncState, { name: 'j', ctrl: false, meta: false, shift: false, raw: 'j' }).action).toBe(
+      'jump_remote',
+    );
+
+    const settings = createSettingsModal(createDefaultConfig());
+    handleSettingsModalKey(settings, { name: 'h', char: 'h', ctrl: false, meta: false, shift: false, raw: 'h' });
+    expect(settings.fields[0]!.value).toBe('h');
+    expect(renderSettingsModal(settings, 24, 80)).toContain('BookOrbit 同步设置');
+
+    expect(renderHelpModal('reader', 24, 80)).toContain('快捷键帮助');
+  });
+});

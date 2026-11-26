@@ -1,0 +1,55 @@
+# TUIReader
+
+终端电子书阅读器，支持 **EPUB** 与 **MOBI** 格式、**Kitty Graphics Protocol** 图片渲染（章节内嵌 + 全屏预览 + 封面展示）以及基于 **BookOrbit** 的远端书单下载与手动阅读进度同步。
+
+## 主要特性
+
+- **格式支持**：EPUB 2 / EPUB 3（OPF、NAV / NCX 目录、内嵌与封面图片）与 MOBI（PalmDB、PalmDOC LZ77 / HUFF-CDIC 解压、EXTH 元数据、分章与内嵌图片）。
+- **Kitty Graphics Protocol 图片渲染**：
+  - 阅读正文时直接内嵌渲染图片，支持随滚动自动垂直裁剪（不溢出顶栏/底栏）。
+  - 按 `i` 进入全屏高清图片预览，支持 `h`/`l` 切换本章图片。
+  - 在本地书架和 BookOrbit 远端书单中渲染书籍封面。
+  - 支持 `tmux` DCS passthrough；在不支持 Kitty 协议的终端下自动降级为文本占位。
+- **BookOrbit 集成**（兼容 BookOrbit KOReader 插件协议）：
+  - 使用 BookOrbit 网页端 *Settings → KOReader* 生成的凭据登录并测试连通性。
+  - 分页浏览、关键词搜索、格式筛选（EPUB/MOBI）远端书单，一键选择下载到本地书库。
+  - 基于与 KOReader 一致的 Partial MD5 哈希匹配书籍，按 `s` 手动触发双向阅读进度同步（存在差异时弹窗选择跳转远端或推送本地）。
+
+## 安装与运行
+
+```bash
+npm install
+npm run build
+```
+
+启动方式：
+
+```bash
+# 打开本地书架
+node dist/cli.js
+
+# 直接阅读指定电子书
+node dist/cli.js ./path/to/book.epub
+node dist/cli.js ./path/to/book.mobi
+
+# 启动时直接进入 BookOrbit 书单或设置
+node dist/cli.js --catalog
+node dist/cli.js --sync-config
+
+# 禁用 Kitty 图片渲染
+node dist/cli.js --no-images ./path/to/book.epub
+```
+
+## 常用快捷键
+
+- **本地书架**：`j/k` 移动、`Enter` 阅读、`b` BookOrbit 书单、`s` 手动同步、`c` 设置、`/` 搜索、`r` 扫描下载目录、`q` 退出
+- **BookOrbit 书单**：`j/k` 移动、`n/p` 翻页、`/` 搜索、`f` 筛选格式、`o` 切换排序、`Enter/d` 下载或打开、`Esc` 返回书架
+- **正文阅读**：`j/k` 滚行、`Space/PgDn/PgUp` 翻页、`h/l` 或 `[/]` 切换章节、`t` 目录、`i` 全屏看图、`I` 开关内嵌图、`s` 手动同步、`/` 书内搜索、`- / +` 调整版心宽度、`q/Esc` 返回
+
+## 开发与测试
+
+```bash
+npm run typecheck
+npm run build
+npm test
+```
