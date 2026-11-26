@@ -4,7 +4,7 @@ import { ICONS } from '../icons.js';
 import type { KeyEvent } from '../terminal.js';
 
 export interface SettingsField {
-  key: 'serverUrl' | 'username' | 'password' | 'deviceName' | 'downloadDir';
+  key: 'serverUrl' | 'username' | 'password' | 'proxyUrl' | 'deviceName' | 'downloadDir';
   label: string;
   value: string;
   secret?: boolean;
@@ -40,6 +40,12 @@ export function createSettingsModal(config: AppConfig): SettingsModalState {
         value: '',
         secret: true,
         placeholder: config.bookorbit.passwordMd5 ? '(已配置，留空保持不变)' : '输入同步密码',
+      },
+      {
+        key: 'proxyUrl',
+        label: '代理地址',
+        value: config.bookorbit.proxyUrl,
+        placeholder: '留空自动读环境变量，如 http://127.0.0.1:7890 或 socks5://...',
       },
       {
         key: 'deviceName',

@@ -36,6 +36,10 @@ node dist/cli.js ./path/to/book.mobi
 node dist/cli.js --catalog
 node dist/cli.js --sync-config
 
+# 临时指定公司/本地代理（也可在设置界面的「代理地址」中持久化，或留空自动读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY）
+node dist/cli.js --proxy http://127.0.0.1:7890
+node dist/cli.js --proxy socks5://127.0.0.1:1080
+
 # 禁用 Kitty 图片渲染
 node dist/cli.js --no-images ./path/to/book.epub
 ```

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { httpRequest, normalizeProxyUrl } from './http-transport.js';
 import { computePartialMd5 } from './partial-md5.js';
 
 export type CatalogSort =
@@ -141,7 +142,13 @@ export interface BookOrbitClientOptions {
   passwordMd5: string;
   deviceId: string;
   deviceName?: string;
+  proxyUrl?: string;
   timeoutMs?: number;
+}
+
+function getHeaderString(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) return value[0];
+  return value;
 }
 
 export class BookOrbitClient {
@@ -150,12 +157,20 @@ export class BookOrbitClient {
   private readonly passwordMd5: string;
   readonly deviceId: string;
   readonly deviceName: string;
+  readonly proxyUrl?: string;
   private readonly timeoutMs: number;
 
   constructor(opts: BookOrbitClientOptions) {
     const normalized = normalizeServerUrl(opts.serverUrl);
     if (!normalized) {
       throw new BookOrbitError('无效的 BookOrbit 服务器地址', 'invalid_url');
+    }
+    if (opts.proxyUrl && opts.proxyUrl.trim()) {
+      const normalizedProxy = normalizeProxyUrl(opts.proxyUrl);
+      if (!normalizedProxy) {
+        throw new BookOrbitError('无效的代理地址格式', 'invalid_proxy');
+      }
+      this.proxyUrl = normalizedProxy;
     }
     this.apiBase = normalized;
     this.username = opts.username.trim();
@@ -180,61 +195,58 @@ export class BookOrbitClient {
     body?: unknown,
   ): Promise<T> {
     const url = `${this.apiBase}${endpoint}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-
     try {
       const headers = this.authHeaders(
         body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       );
-      const res = await fetch(url, {
+      const res = await httpRequest({
+        url,
         method,
         headers,
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
+        proxyUrl: this.proxyUrl,
+        timeoutMs: this.timeoutMs,
       });
 
-      const text = await res.text();
+      const text = await res.readText();
       let parsed: unknown = {};
       if (text.trim().length > 0) {
         try {
           parsed = JSON.parse(text);
         } catch {
-          if (res.ok) {
-            throw new BookOrbitError('服务端返回了无效 JSON', 'invalid_json', res.status);
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            throw new BookOrbitError('服务端返回了无效 JSON', 'invalid_json', res.statusCode);
           }
         }
       }
 
-      if (!res.ok) {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
         const msg =
-          (parsed && typeof parsed === 'object' && 'message' in parsed && typeof (parsed as { message: unknown }).message === 'string'
+          (parsed &&
+          typeof parsed === 'object' &&
+          'message' in parsed &&
+          typeof (parsed as { message: unknown }).message === 'string'
             ? (parsed as { message: string }).message
-            : null) || `HTTP ${res.status}`;
-        if (res.status === 401) {
+            : null) || `HTTP ${res.statusCode}`;
+        if (res.statusCode === 401) {
           throw new BookOrbitError(`认证失败: ${msg}`, 'unauthorized', 401);
         }
-        if (res.status === 403) {
+        if (res.statusCode === 403) {
           throw new BookOrbitError(`禁止访问: ${msg}`, 'forbidden', 403);
         }
-        if (res.status === 404) {
+        if (res.statusCode === 404) {
           throw new BookOrbitError(msg, 'not_found', 404);
         }
-        throw new BookOrbitError(`请求失败 (${res.status}): ${msg}`, 'http_error', res.status);
+        throw new BookOrbitError(`请求失败 (${res.statusCode}): ${msg}`, 'http_error', res.statusCode);
       }
 
       return parsed as T;
     } catch (err) {
       if (err instanceof BookOrbitError) throw err;
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new BookOrbitError('连接 BookOrbit 超时', 'timeout');
-      }
       throw new BookOrbitError(
         `网络错误: ${err instanceof Error ? err.message : String(err)}`,
         'network_error',
       );
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -279,47 +291,43 @@ export class BookOrbitClient {
     await fsp.mkdir(dir, { recursive: true });
     const tempPath = `${destPath}.${process.pid}.${Date.now()}.part`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.max(this.timeoutMs, 120_000));
-
     try {
-      const res = await fetch(url, {
+      const res = await httpRequest({
+        url,
         method: 'GET',
         headers: this.authHeaders({ Accept: 'application/octet-stream' }),
-        signal: controller.signal,
+        proxyUrl: this.proxyUrl,
+        timeoutMs: Math.max(this.timeoutMs, 120_000),
       });
 
-      if (!res.ok) {
-        throw new BookOrbitError(`下载失败 (HTTP ${res.status})`, 'download_failed', res.status);
-      }
-      if (!res.body) {
-        throw new BookOrbitError('下载响应为空', 'empty_response', res.status);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.stream.resume();
+        throw new BookOrbitError(`下载失败 (HTTP ${res.statusCode})`, 'download_failed', res.statusCode);
       }
 
-      const contentLengthHeader = res.headers.get('content-length');
+      const contentLengthHeader = getHeaderString(res.headers['content-length']);
       const totalBytes =
         (contentLengthHeader ? Number(contentLengthHeader) : 0) || file.sizeBytes || 0;
-      const serverHash = res.headers.get('x-bookorbit-file-hash') || file.fileHash || undefined;
+      const serverHash =
+        getHeaderString(res.headers['x-bookorbit-file-hash']) || file.fileHash || undefined;
 
       const out = fs.createWriteStream(tempPath);
       let received = 0;
 
       try {
-        const reader = res.body.getReader();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value && value.byteLength > 0) {
-            received += value.byteLength;
-            if (!out.write(value)) {
-              await new Promise<void>((resolve) => out.once('drain', resolve));
+        await new Promise<void>((resolve, reject) => {
+          res.stream.on('data', (chunk: Buffer | string) => {
+            const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+            received += buf.byteLength;
+            if (!out.write(buf)) {
+              res.stream.pause();
+              out.once('drain', () => res.stream.resume());
             }
             onProgress?.(received, totalBytes);
-          }
-        }
-        await new Promise<void>((resolve, reject) => {
-          out.end(() => resolve());
-          out.on('error', reject);
+          });
+          res.stream.once('end', () => out.end(() => resolve()));
+          res.stream.once('error', reject);
+          out.once('error', reject);
         });
       } catch (err) {
         out.destroy();
@@ -351,33 +359,34 @@ export class BookOrbitClient {
     } catch (err) {
       await fsp.rm(tempPath, { force: true }).catch(() => {});
       if (err instanceof BookOrbitError) throw err;
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new BookOrbitError('下载超时', 'timeout');
-      }
       throw new BookOrbitError(
         `下载出错: ${err instanceof Error ? err.message : String(err)}`,
         'download_error',
       );
-    } finally {
-      clearTimeout(timer);
     }
   }
 
   async downloadThumbnail(bookId: number, destPath: string): Promise<string | null> {
     if (fs.existsSync(destPath)) return destPath;
     const url = `${this.apiBase}/koreader/plugin/catalog/books/${bookId}/thumbnail`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
     try {
-      const res = await fetch(url, {
+      const res = await httpRequest({
+        url,
         method: 'GET',
         headers: this.authHeaders({ Accept: 'image/jpeg,image/png,image/webp,image/*' }),
-        signal: controller.signal,
+        proxyUrl: this.proxyUrl,
+        timeoutMs: 10_000,
       });
-      if (!res.ok) return null;
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.toLowerCase().startsWith('image/')) return null;
-      const buf = Buffer.from(await res.arrayBuffer());
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.stream.resume();
+        return null;
+      }
+      const contentType = getHeaderString(res.headers['content-type']) || '';
+      if (!contentType.toLowerCase().startsWith('image/')) {
+        res.stream.resume();
+        return null;
+      }
+      const buf = await res.readBuffer();
       if (buf.length === 0) return null;
       await fsp.mkdir(path.dirname(destPath), { recursive: true });
       const tmp = `${destPath}.${process.pid}.tmp`;
@@ -386,8 +395,6 @@ export class BookOrbitClient {
       return destPath;
     } catch {
       return null;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

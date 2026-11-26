@@ -9,6 +9,7 @@ export interface BookOrbitConfig {
   passwordMd5: string;
   deviceId: string;
   deviceName: string;
+  proxyUrl: string;
 }
 
 export interface ReaderPreferences {
@@ -38,6 +39,7 @@ export function createDefaultConfig(): AppConfig {
       passwordMd5: '',
       deviceId: generateDeviceId(),
       deviceName: 'TUIReader',
+      proxyUrl: '',
     },
     downloadDir: getDefaultBooksDir(),
     reader: {
@@ -79,6 +81,7 @@ export class ConfigStore {
               ? parsed.bookorbit.deviceId
               : defaults.bookorbit.deviceId,
           deviceName: parsed.bookorbit?.deviceName ?? defaults.bookorbit.deviceName,
+          proxyUrl: parsed.bookorbit?.proxyUrl ?? defaults.bookorbit.proxyUrl,
         },
         downloadDir: parsed.downloadDir || defaults.downloadDir,
         reader: {

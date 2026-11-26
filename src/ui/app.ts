@@ -20,6 +20,7 @@ import {
   type CatalogFile,
   type RemoteProgress,
 } from '../sync/bookorbit-client.js';
+import { normalizeProxyUrl } from '../sync/http-transport.js';
 import { computePartialMd5 } from '../sync/partial-md5.js';
 import {
   checkRemoteSync,
@@ -85,6 +86,7 @@ export interface AppLaunchOptions {
   openCatalogOnStart?: boolean;
   openSettingsOnStart?: boolean;
   disableImages?: boolean;
+  proxyUrl?: string;
 }
 
 type ActiveView = 'library' | 'catalog' | 'reader';
@@ -116,6 +118,7 @@ export class TuiReaderApp {
 
   private toast = '';
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private cliProxyOverride?: string;
   private renderInFlight = false;
   private renderQueued = false;
   private running = false;
@@ -126,6 +129,7 @@ export class TuiReaderApp {
   }
 
   async run(options: AppLaunchOptions = {}): Promise<void> {
+    this.cliProxyOverride = options.proxyUrl;
     const config = this.configStore.get();
     this.kitty = await probeKittyCapabilities(process.stdin, process.stdout, {
       forceDisable: options.disableImages || !config.reader.showImages,
@@ -229,6 +233,7 @@ export class TuiReaderApp {
         passwordMd5: cfg.bookorbit.passwordMd5,
         deviceId: cfg.bookorbit.deviceId,
         deviceName: cfg.bookorbit.deviceName,
+        proxyUrl: this.cliProxyOverride || cfg.bookorbit.proxyUrl || undefined,
       });
     } catch {
       return null;
@@ -1734,6 +1739,14 @@ export class TuiReaderApp {
       return;
     }
 
+    const rawProxy = fieldMap.proxyUrl || '';
+    if (rawProxy && !normalizeProxyUrl(rawProxy)) {
+      state.statusOk = false;
+      state.statusMessage = `${ICONS.cross} 代理地址格式无效（支持 http://、https://、socks5:// 或 host:port）`;
+      this.scheduleRender();
+      return;
+    }
+
     const currentCfg = this.configStore.get();
     const passwordMd5 = fieldMap.password
       ? hashPasswordMd5(fieldMap.password)
@@ -1747,7 +1760,7 @@ export class TuiReaderApp {
 
     state.testing = true;
     state.statusOk = undefined;
-    state.statusMessage = `${ICONS.sync} 正在连接 ${normalized} …`;
+    state.statusMessage = `${ICONS.sync} 正在连接 ${normalized}${rawProxy ? ` (经由代理 ${rawProxy})` : ''} …`;
     this.scheduleRender();
 
     try {
@@ -1757,6 +1770,7 @@ export class TuiReaderApp {
         passwordMd5,
         deviceId: currentCfg.bookorbit.deviceId,
         deviceName: fieldMap.deviceName || 'TUIReader',
+        proxyUrl: rawProxy || undefined,
       });
       const auth = await client.testAuth();
       state.statusOk = true;
@@ -1782,6 +1796,12 @@ export class TuiReaderApp {
       this.scheduleRender();
       return;
     }
+    if (fieldMap.proxyUrl && !normalizeProxyUrl(fieldMap.proxyUrl)) {
+      state.statusOk = false;
+      state.statusMessage = `${ICONS.cross} 代理地址格式无效，无法保存`;
+      this.scheduleRender();
+      return;
+    }
 
     this.configStore.update((cfg) => {
       cfg.bookorbit.serverUrl = fieldMap.serverUrl || '';
@@ -1789,6 +1809,7 @@ export class TuiReaderApp {
       if (fieldMap.password) {
         cfg.bookorbit.passwordMd5 = hashPasswordMd5(fieldMap.password);
       }
+      cfg.bookorbit.proxyUrl = fieldMap.proxyUrl ? normalizeProxyUrl(fieldMap.proxyUrl) || '' : '';
       cfg.bookorbit.deviceName = fieldMap.deviceName || 'TUIReader';
       if (fieldMap.downloadDir) {
         cfg.downloadDir = fieldMap.downloadDir.startsWith('~')

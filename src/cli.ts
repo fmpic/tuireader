@@ -12,6 +12,7 @@ function printHelp(): void {
 选项:
   --catalog        启动后直接进入 BookOrbit 远端书单
   --sync-config    启动后打开 BookOrbit 同步设置界面
+  --proxy <url>    临时指定代理地址 (http:// / https:// / socks5://)
   --no-images      禁用 Kitty Graphics Protocol 图片渲染（强制文本占位模式）
   -h, --help       显示帮助信息
   -v, --version    显示版本号
@@ -30,8 +31,10 @@ async function main(): Promise<void> {
   let openCatalogOnStart = false;
   let openSettingsOnStart = false;
   let disableImages = false;
+  let proxyUrl: string | undefined;
 
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
     if (arg === '-h' || arg === '--help') {
       printHelp();
       return;
@@ -50,6 +53,19 @@ async function main(): Promise<void> {
     }
     if (arg === '--no-images') {
       disableImages = true;
+      continue;
+    }
+    if (arg === '--proxy') {
+      proxyUrl = args[++i];
+      if (!proxyUrl) {
+        console.error('--proxy 需要指定代理地址，例如 --proxy http://127.0.0.1:7890');
+        process.exitCode = 1;
+        return;
+      }
+      continue;
+    }
+    if (arg.startsWith('--proxy=')) {
+      proxyUrl = arg.slice('--proxy='.length);
       continue;
     }
     if (arg.startsWith('-')) {
@@ -72,6 +88,7 @@ async function main(): Promise<void> {
     openCatalogOnStart,
     openSettingsOnStart,
     disableImages,
+    proxyUrl,
   });
 }
 
